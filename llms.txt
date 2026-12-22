@@ -1,0 +1,10 @@
+# IrisVerse
+Interactive 3D eye that contains a universe. Entry: src/main.tsx, src/App.tsx.
+- src/core/Director.tsx: per-frame order of work. Start here.
+- src/core/journey.ts: camera path and transition curves over scroll progress.
+- src/core/reactor.ts: sound to motion. No access to navigation.
+- src/audio/ear.ts: everything heard, without Web Audio. Used by worklet.ts and the Node tests.
+- src/core/quality.ts: tiers, first guess and the governor that adapts resolution and detail.
+- src/core/uniforms.ts, src/glsl/common.ts: values and GLSL shared by all materials.
+- src/eye, src/universe: geometry, shaders and components of the two worlds.
+- tests/browser.ts: end-to-end checks numbered like the brief.

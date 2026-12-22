@@ -1,0 +1,41 @@
+{
+  "name": "irisverse",
+  "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "A living, sound-reactive 3D eye that contains an explorable universe. React Three Fiber, GLSL, GSAP and the Web Audio API.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4180",
+    "typecheck": "tsc --noEmit",
+    "bake": "python3 scripts/bake-textures.py && python3 scripts/bake-lid.py",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "vite build && node tests/browser.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "@fontsource/marcellus": "^5.3.1",
+    "@react-three/fiber": "^9.8.2",
+    "gsap": "^3.15.1",
+    "postprocessing": "^6.39.6",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "three": "^0.185.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.185.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "playwright": "^1.65.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}
