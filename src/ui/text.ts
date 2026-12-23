@@ -17,7 +17,20 @@ interface Copy {
   silent: (name: string) => string
   silentTry: string
   demo: string
-  sounds: { soft: string; loud: string; snap: string; clap: string; auto: string; stop: string }
+  sounds: {
+    soft: string
+    loud: string
+    snap: string
+    clap: string
+    auto: string
+    stop: string
+    soundscapeOn: string
+    soundscapeOff: string
+    loadMusic: string
+    pauseMusic: string
+    resumeMusic: string
+    stopMusic: string
+  }
   heard: { snap: string; clap: string; beat: string; loud: string }
   settings: string
   quality: string
@@ -31,10 +44,20 @@ interface Copy {
   cancel: string
   chapters: Record<Chapter, string>
   journey: string
+  eyes: string
   planets: string
   leave: string
   home: string
   drag: string
+  echoPulse: string
+  tour: string
+  tourStop: string
+  capture: string
+  hideHud: string
+  showHud: string
+  dropAudio: string
+  zoomIn: string
+  zoomOut: string
   noWebgl: string
   lost: string
   reload: string
@@ -63,8 +86,21 @@ export const text: Record<Lang, Copy> = {
     microphone: 'Mikrofon',
     silent: (name) => `${name} hiç ses göndermiyor. Kapalı, sessizde ya da laptop kapağı inik olabilir.`,
     silentTry: 'Başka bir mikrofon seç:',
-    demo: 'Sesleri dene',
-    sounds: { soft: 'Konuş', loud: 'Yüksek sesle konuş', snap: 'Parmak şıklat', clap: 'Alkışla', auto: 'Gösteriyi başlat', stop: 'Gösteriyi durdur' },
+    demo: 'Ses & Müzik',
+    sounds: {
+      soft: 'Konuş',
+      loud: 'Yüksek sesle konuş',
+      snap: 'Parmak şıklat',
+      clap: 'Alkışla',
+      auto: 'Gösteriyi başlat',
+      stop: 'Gösteriyi durdur',
+      soundscapeOn: 'Uzay ambiyansı: Açık',
+      soundscapeOff: 'Uzay ambiyansı: Kapalı',
+      loadMusic: 'Müzik yükle (MP3/WAV)',
+      pauseMusic: 'Duraklat',
+      resumeMusic: 'Devam et',
+      stopMusic: 'Durdur',
+    },
     heard: { snap: 'Şıklatma', clap: 'Alkış', beat: 'Ritim', loud: 'Yüksek ses' },
     settings: 'Ayarlar',
     quality: 'Görüntü kalitesi',
@@ -78,10 +114,20 @@ export const text: Record<Lang, Copy> = {
     cancel: 'Vazgeç',
     chapters: { eye: 'Göz', iris: 'İris', passage: 'Geçit', universe: 'Evren', core: 'Öteki göz' },
     journey: 'Yolculuk',
+    eyes: 'Gözler',
     planets: 'Gezegenler',
-    leave: 'Gezegenden ayrıl',
+    leave: 'Ayrıl',
     home: 'Göze dön',
-    drag: 'Çevresinde dönmek için sürükle',
+    drag: 'Sürükle dön · Yukarı kaydır yakınlaş',
+    echoPulse: 'Yankı dalgası gönder',
+    tour: 'Otopilot tur',
+    tourStop: 'Turu durdur',
+    capture: 'PNG kaydet',
+    hideHud: 'Arayüzü gizle',
+    showHud: 'Arayüzü göster',
+    dropAudio: 'Evreni müziğinle canlandırmak için ses dosyasını bırak',
+    zoomIn: 'Yakınlaş',
+    zoomOut: 'Uzaklaş',
     noWebgl: 'Bu deneyim WebGL 2 gerektiriyor. Tarayıcında donanım hızlandırmayı aç ya da başka bir tarayıcı dene.',
     lost: 'Ekran kartı bağlantısı koptu.',
     reload: 'Yeniden yükle',
@@ -109,8 +155,21 @@ export const text: Record<Lang, Copy> = {
     microphone: 'Microphone',
     silent: (name) => `${name} sends no sound at all. It may be off, muted, or inside a closed laptop.`,
     silentTry: 'Choose another microphone:',
-    demo: 'Try sounds',
-    sounds: { soft: 'Speak', loud: 'Speak loudly', snap: 'Snap', clap: 'Clap', auto: 'Start the show', stop: 'Stop the show' },
+    demo: 'Sound & Music',
+    sounds: {
+      soft: 'Speak',
+      loud: 'Speak loudly',
+      snap: 'Snap',
+      clap: 'Clap',
+      auto: 'Start the show',
+      stop: 'Stop the show',
+      soundscapeOn: 'Space ambience: On',
+      soundscapeOff: 'Space ambience: Off',
+      loadMusic: 'Load music (MP3/WAV)',
+      pauseMusic: 'Pause',
+      resumeMusic: 'Resume',
+      stopMusic: 'Stop',
+    },
     heard: { snap: 'Snap', clap: 'Clap', beat: 'Beat', loud: 'Loud voice' },
     settings: 'Settings',
     quality: 'Picture quality',
@@ -124,10 +183,20 @@ export const text: Record<Lang, Copy> = {
     cancel: 'Cancel',
     chapters: { eye: 'Eye', iris: 'Iris', passage: 'Passage', universe: 'Universe', core: 'The other eye' },
     journey: 'Journey',
+    eyes: 'Eyes',
     planets: 'Planets',
-    leave: 'Leave planet',
+    leave: 'Leave',
     home: 'Back to the eye',
-    drag: 'Drag to move around it',
+    drag: 'Drag to orbit · Scroll up to zoom in',
+    echoPulse: 'Send echo pulse',
+    tour: 'Autopilot tour',
+    tourStop: 'Stop tour',
+    capture: 'Save PNG',
+    hideHud: 'Hide HUD',
+    showHud: 'Show HUD',
+    dropAudio: 'Drop an audio file to drive the cosmos with your music',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
     noWebgl: 'This experience needs WebGL 2. Turn on hardware acceleration or try another browser.',
     lost: 'The connection to the graphics card was lost.',
     reload: 'Reload',

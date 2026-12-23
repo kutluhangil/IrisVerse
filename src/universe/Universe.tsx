@@ -1,27 +1,33 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame, useLoader, useThree, type ThreeEvent } from '@react-three/fiber'
 import {
-  BackSide, BufferAttribute, BufferGeometry, CustomBlending, DataTexture, DoubleSide, DynamicDrawUsage,
-  Euler, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera,
-  PlaneGeometry, RepeatWrapping, RingGeometry, SRGBColorSpace, Scene, SphereGeometry, Texture, TextureLoader, Vector2, Vector3,
-  WebGLRenderTarget, type PerspectiveCamera, type WebGLRenderer,
+  BackSide, BufferAttribute, BufferGeometry, Color, CustomBlending, DataTexture, DoubleSide, DynamicDrawUsage,
+  Euler, Group, HalfFloatType, Line, LinearFilter, LinearMipmapLinearFilter, Matrix3, Matrix4, Mesh, OneFactor,
+  OneMinusSrcAlphaFactor, OrthographicCamera, PlaneGeometry, RepeatWrapping, RingGeometry, SRGBColorSpace, Scene,
+  SphereGeometry, Texture, TextureLoader, Vector2, Vector3, WebGLRenderTarget, type PerspectiveCamera, type WebGLRenderer,
 } from 'three'
 import { blackHole } from '../core/journey.ts'
 import { pose } from '../core/Director.tsx'
 import { Spring, smoothstep } from '../core/math.ts'
 import { settings, type Tier } from '../core/quality.ts'
+import { realms } from '../core/realms.ts'
 import { session } from '../core/session.ts'
 import { get, set, useStore } from '../core/store.ts'
 import { HISTORY, TRACE, trace } from '../core/trace.ts'
 import { shared } from '../core/uniforms.ts'
 import { glow, useGeometry, useMaterial } from '../fx/useMaterial.ts'
-import { planets, type Planet } from './catalog.ts'
+import { orbitTrackPoints, planets, stepOrbits, type Planet } from './catalog.ts'
 import {
-  airFragment, armillaryFragment, backdropFragment, cloudFragment, dustFragment, dustVertex, holeFragment, holeVertex, nebulaFragment, planetFragment, planetVertex,
-  ringFragment, screenVertex, softenFragment, starFragment, starVertex, traceFragment, traceVertex,
+  airFragment, armillaryFragment, backdropFragment, cloudFragment, cometFragment, cometVertex, dustFragment, dustVertex,
+  emberPlumeFragment, emberPlumeVertex, holeFragment, holeVertex, jetFragment, jetVertex, nebulaFragment, orbitFragment,
+  orbitVertex, planetFragment, planetVertex, ringFragment, ringRockFragment, ringRockVertex, screenVertex, softenFragment,
+  starFragment, starVertex, traceFragment, traceVertex,
 } from './cosmos.glsl.ts'
 import { beltFragment, beltVertex } from './crystal.glsl.ts'
-import { armillaryGeometry, beltGeometry, dustGeometry, starGeometry } from './geometry.ts'
+import {
+  armillaryGeometry, beltGeometry, cometTailGeometry, dustGeometry, emberPlumeGeometry, jetConeGeometry,
+  ringRockGeometry, starGeometry,
+} from './geometry.ts'
 
 const holeAt = { value: new Vector3(blackHole.x, blackHole.y, blackHole.z) }
 /** Premultiplied alpha: light and coverage are written separately. */
@@ -110,6 +116,7 @@ function Nebula({ tier, map }: { tier: Tier; map: { value: WebGLRenderTarget['te
   return <mesh ref={screen} geometry={plane} material={back} renderOrder={-1000} frustumCulled={false} />
 }
 
+/** Ray-traced black hole + twin relativistic polar plasma jets + clickable core target. */
 function Hole({ tier, map }: { tier: Tier; map: { value: WebGLRenderTarget['texture'] | null } }) {
   const quality = settings[tier]
   const lean = useMemo(() => ({ x: new Spring(), y: new Spring() }), [])
@@ -127,11 +134,18 @@ function Hole({ tier, map }: { tier: Tier; map: { value: WebGLRenderTarget['text
     }),
     [quality.lensSteps],
   )
+  const jetMat = useMaterial(() => ({
+    vertexShader: jetVertex, fragmentShader: jetFragment, side: DoubleSide, ...glow,
+  }))
   const plane = useGeometry(() => new PlaneGeometry(2, 2))
+  const jetsGeo = useGeometry(() => jetConeGeometry(44, 32))
+  const hitGeo = useGeometry(() => new SphereGeometry(blackHole.radius * 3.8, 16, 12))
+  const jetMesh = useRef<Mesh>(null)
+  const down = useRef({ x: 0, y: 0 })
   const scratch = useMemo(() => ({ m: new Matrix4(), e: new Euler() }), [])
+  const active = () => pose.cosmos > 0.9 && session.progress > 0.68
+
   useFrame(({ camera }, dt) => {
-    // Edge-on from afar. By the end of the path the disc has turned to face the
-    // visitor, and like the eye it began with, it follows the pointer.
     const face = smoothstep(0.80, 0.985, session.progress)
     const { pointer } = session
     const px = lean.x.step(pointer.inside ? pointer.x : 0, 2.5, Math.min(dt, 0.05))
@@ -140,8 +154,137 @@ function Hole({ tier, map }: { tier: Tier; map: { value: WebGLRenderTarget['text
     scratch.m.makeRotationFromEuler(scratch.e)
     local.uDisc.value.setFromMatrix4(scratch.m).transpose()
     local.uSpace.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    if (jetMesh.current) {
+      if (shared.uCoreKind.value > 0.5 && shared.uCoreKind.value < 1.5) {
+        // Cryo-Pulsar: rapidly sweeping oblique magnetic lighthouse beams!
+        jetMesh.current.rotation.set(0.46, shared.uTime.value * 1.9, 0.38, 'YXZ')
+      } else {
+        jetMesh.current.rotation.copy(scratch.e)
+      }
+    }
   })
-  return <mesh geometry={plane} material={material} renderOrder={1} frustumCulled={false} />
+  return (
+    <>
+      <mesh geometry={plane} material={material} renderOrder={1} frustumCulled={false} />
+      <mesh ref={jetMesh} geometry={jetsGeo} material={jetMat} position={holeAt.value} scale={blackHole.radius} renderOrder={2} frustumCulled={false} />
+      <mesh
+        geometry={hitGeo}
+        position={holeAt.value}
+        visible={false}
+        onPointerOver={(e) => {
+          if (!active()) return
+          e.stopPropagation()
+          set({ hover: 'core' })
+        }}
+        onPointerOut={() => {
+          if (get().hover === 'core') set({ hover: null })
+        }}
+        onPointerDown={(e) => { down.current = { x: e.clientX, y: e.clientY } }}
+        onClick={(e) => {
+          if (!active() || Math.hypot(e.clientX - down.current.x, e.clientY - down.current.y) > 7) return
+          e.stopPropagation()
+          set({ planet: 'core', tour: false })
+        }}
+      />
+    </>
+  )
+}
+
+interface CometSpec {
+  rx: number
+  rz: number
+  yBase: number
+  yAmp: number
+  speed: number
+  phase: number
+  tailLen: number
+}
+const cometSpecs: readonly CometSpec[] = [
+  { rx: 145, rz: 195, yBase: 32, yAmp: 28, speed: 0.055, phase: 0.4, tailLen: 42 },
+  { rx: 185, rz: 140, yBase: -24, yAmp: 34, speed: -0.042, phase: 2.6, tailLen: 36 },
+  { rx: 115, rz: 165, yBase: 14, yAmp: 22, speed: 0.068, phase: 4.5, tailLen: 30 },
+]
+
+/** Three passing comets with anti-black-hole cerulean ion tails & trailing dust fans. */
+function Comets() {
+  const geo = useGeometry(() => cometTailGeometry(34))
+  return (
+    <>
+      {cometSpecs.map((spec, i) => (
+        <Comet key={i} spec={spec} geometry={geo} />
+      ))}
+    </>
+  )
+}
+function Comet({ spec, geometry }: { spec: CometSpec; geometry: BufferGeometry }) {
+  const uniforms = useMemo(
+    () => ({
+      uCometPos: { value: new Vector3() },
+      uIonDir: { value: new Vector3(0, 0, 1) },
+      uDustDir: { value: new Vector3(0, 0, 1) },
+      uTailLen: { value: spec.tailLen },
+    }),
+    [spec.tailLen],
+  )
+  const material = useMaterial(() => ({
+    vertexShader: cometVertex, fragmentShader: cometFragment, uniforms, side: DoubleSide, ...glow,
+  }))
+  const prev = useMemo(() => new Vector3(), [])
+  useFrame(() => {
+    const t = shared.uTime.value * spec.speed + spec.phase
+    const x = blackHole.x + Math.cos(t) * spec.rx
+    const y = blackHole.y + spec.yBase + Math.sin(t * 1.5) * spec.yAmp
+    const z = blackHole.z + 115 + Math.sin(t) * spec.rz
+    // Previous position slightly earlier along orbit for dust trail tangent.
+    const tp = t - 0.05 * Math.sign(spec.speed)
+    prev.set(
+      blackHole.x + Math.cos(tp) * spec.rx,
+      blackHole.y + spec.yBase + Math.sin(tp * 1.5) * spec.yAmp,
+      blackHole.z + 115 + Math.sin(tp) * spec.rz,
+    )
+    uniforms.uCometPos.value.set(x, y, z)
+    // Ion tail points strictly away from the black hole's radiation pressure.
+    uniforms.uIonDir.value.set(x - blackHole.x, y - blackHole.y, z - blackHole.z).normalize()
+    // Dust tail curves backward along the comet's trajectory.
+    uniforms.uDustDir.value.subVectors(prev, uniforms.uCometPos.value).normalize()
+  })
+  return <mesh geometry={geometry} material={material} renderOrder={4} frustumCulled={false} />
+}
+
+/** Gossamer orbital tracks around the black hole, highlighting hovered or focused worlds. */
+function OrbitTracks() {
+  return (
+    <>
+      {planets.map((p) => (
+        <OrbitTrack key={p.id} planet={p} />
+      ))}
+    </>
+  )
+}
+function OrbitTrack({ planet }: { planet: Planet }) {
+  const geometry = useGeometry(() => {
+    const g = new BufferGeometry()
+    g.setAttribute('position', new BufferAttribute(orbitTrackPoints(planet, 160), 3))
+    return g
+  })
+  const focus = useMemo(() => ({ value: 0 }), [])
+  const tint = useMemo(() => ({ value: new Color(...planet.air).lerp(new Color(1, 0.9, 0.78), 0.45) }), [planet])
+  const lastEye = useRef('')
+  const material = useMaterial(() => ({
+    vertexShader: orbitVertex, fragmentShader: orbitFragment, uniforms: { uTint: tint, uFocus: focus, uHole: holeAt }, ...layered,
+  }))
+  const line = useMemo(() => new Line(geometry, material), [geometry, material])
+  useFrame((_, dt) => {
+    const state = get()
+    if (lastEye.current !== state.eye) {
+      lastEye.current = state.eye
+      const air = realms[state.eye].worlds[planet.id].air
+      tint.value.setRGB(...air).lerp(new Color(1, 0.92, 0.84), 0.42)
+    }
+    const active = state.planet === planet.id || state.hover === planet.id ? 1 : 0
+    focus.value += (active - focus.value) * Math.min(1, dt * 6)
+  })
+  return <primitive object={line} renderOrder={0} frustumCulled={false} />
 }
 
 function Structures({ tier }: { tier: Tier }) {
@@ -212,7 +355,6 @@ function VoiceRing({ radius }: { radius: number }) {
       varying float vEdge;
       varying float vLive;
       void main() {
-        // Razor-sleek optical laser wave line instead of wide paper fan.
         float dist = abs(vEdge - 0.5) * 2.0;
         float core = exp(-dist * dist * 14.0);
         gl_FragColor = finite(vec4(vColor * core * 0.28 * smoothstep(0.5, 1.0, vLive), 0.0));
@@ -229,8 +371,9 @@ function VoiceRing({ radius }: { radius: number }) {
     pointsGeo.attributes.aTrace.needsUpdate = true
     ribbonGeo.attributes.aTrace.needsUpdate = true
   })
+  // Rendered inside Echo's scaled planet group, so unscale radius to 1.0 world ratio.
   return (
-    <group rotation={[0.42, 0, 0.3]}>
+    <group scale={1 / radius} rotation={[0.42, 0, 0.3]}>
       <mesh geometry={ribbonGeo} material={ribbonMat} renderOrder={4} frustumCulled={false} />
       <points geometry={pointsGeo} material={pointsMat} renderOrder={5} frustumCulled={false} />
     </group>
@@ -259,31 +402,45 @@ interface PlanetMaps {
   clouds: Texture
 }
 
-function World({ planet, detail, maps }: { planet: Planet; detail: number; maps: PlanetMaps }) {
+function World({ planet, detail, maps, tier }: { planet: Planet; detail: number; maps: PlanetMaps; tier: Tier }) {
+  const root = useRef<Group>(null)
   const body = useRef<Group>(null)
   const moon = useRef<Mesh>(null)
   const hover = useMemo(() => ({ value: 0 }), [])
   const air = useMemo(() => ({ value: new Vector3(...planet.air) }), [planet])
+  const surfaceTint = useMemo(() => ({ value: new Vector3(1, 1, 1) }), [])
+  const accentTint = useMemo(() => ({ value: new Vector3(...realms.hazel.worlds[planet.id].accentTint) }), [planet.id])
+  const lastEye = useRef('')
   const centreP = useMemo(() => ({ value: new Vector3(...planet.position) }), [planet])
+  const moonPos = useMemo(() => ({ value: new Vector3(0, 1e6, 0) }), [])
+  const shepherd = useMemo(() => ({ value: 0 }), [])
   const turned = useMemo(() => ({ value: new Matrix3() }), [])
+  const ringEuler = useMemo(() => new Euler(...(planet.ring?.tilt ?? [0, 0, 0])), [planet])
+  const scratchMoon = useMemo(() => new Vector3(), [])
   const hasClouds = planet.kind === 0 || planet.kind === 1
+
   const surface = useMaterial(() => ({
     vertexShader: planetVertex, fragmentShader: planetFragment, defines: { KIND: planet.kind },
     uniforms: {
-      uHole: holeAt, uAir: air, uHover: hover, uHistory: history.map, uHead: history.head, uBody: turned,
-      uCentreP: centreP, uSize: { value: planet.radius }, uRingAxis: { value: ringAxis(planet) },
+      uHole: holeAt, uAir: air, uSurfaceTint: surfaceTint, uAccentTint: accentTint,
+      uHover: hover, uHistory: history.map, uHead: history.head, uBody: turned,
+      uCentreP: centreP, uSize: { value: planet.radius }, uRingAxis: { value: ringAxis(planet) }, uMoonPos: moonPos,
       uPlanetMap: { value: maps.map }, uPlanetData: { value: maps.data }, uPlanetClouds: { value: maps.clouds },
     },
   }))
   const cloudMat = useMaterial(() => ({
     vertexShader: plainVertex, fragmentShader: cloudFragment, ...layered,
     uniforms: {
-      uHole: holeAt, uAir: air, uKind: { value: planet.kind },
+      uHole: holeAt, uAir: air, uKind: { value: planet.kind }, uMoonPos: moonPos, uSize: { value: planet.radius },
       uPlanetClouds: { value: maps.clouds }, uPlanetData: { value: maps.data },
     },
   }))
   const halo = useMaterial(() => ({
-    vertexShader: plainVertex, fragmentShader: airFragment, side: BackSide, uniforms: { uHole: holeAt, uAir: air, uHover: hover }, ...glow,
+    vertexShader: plainVertex, fragmentShader: airFragment, side: BackSide,
+    uniforms: { uHole: holeAt, uAir: air, uHover: hover, uKind: { value: planet.kind } }, ...glow,
+  }))
+  const plumeMat = useMaterial(() => ({
+    vertexShader: emberPlumeVertex, fragmentShader: emberPlumeFragment, ...glow,
   }))
   const moonMat = useMaterial(() => ({
     vertexShader: plainVertex,
@@ -313,23 +470,45 @@ function World({ planet, detail, maps }: { planet: Planet; detail: number; maps:
   }))
   const ball = useGeometry(() => new SphereGeometry(1, detail, Math.round(detail * (planet.kind === 4 ? 1.5 : 0.72))), [detail])
   const cloudShell = useGeometry(() => new SphereGeometry(planet.kind === 0 ? 1.022 : 1.018, 64, 48))
-  // Physically thin atmosphere shell matching orbital photography (6.5% on gas/ocean worlds, 4.5% on rocky/crystal).
   const shell = useGeometry(() => new SphereGeometry(planet.kind === 1 || planet.kind === 2 ? 1.068 : 1.048, 56, 40))
-  const moonGeo = useGeometry(() => new SphereGeometry(0.085, 24, 18))
+  const plumeGeo = useGeometry(() => emberPlumeGeometry(tier === 'low' ? 180 : 420), [tier])
+  const moonGeo = useGeometry(() => new SphereGeometry(planet.kind === 2 ? 0.052 : 0.095, 24, 18))
   const target = useGeometry(() => new SphereGeometry(1.35, 12, 8))
   const down = useRef({ x: 0, y: 0 })
   const active = () => pose.cosmos > 0.9 && session.progress > 0.68
 
   useFrame((_, dt) => {
     const step = Math.min(dt, 0.05)
+    const state = get()
+    if (lastEye.current !== state.eye) {
+      lastEye.current = state.eye
+      const skin = realms[state.eye].worlds[planet.id]
+      air.value.set(...skin.air)
+      surfaceTint.value.set(...skin.surfaceTint)
+      accentTint.value.set(...skin.accentTint)
+    }
+    // Sync planet group & shader uniforms to live Keplerian orbital position.
+    if (root.current) root.current.position.set(...planet.position)
+    centreP.value.set(...planet.position)
     if (body.current) {
       body.current.rotation.y += step * planet.spin
       turned.value.setFromMatrix4(turning.makeRotationFromEuler(body.current.rotation))
     }
     if (moon.current) {
-      const a = shared.uTime.value * (planet.kind === 2 ? 0.22 : 0.16) + planet.kind * 2.1
-      const orbitR = planet.kind === 2 ? 2.66 : 1.92
-      moon.current.position.set(Math.cos(a) * orbitR, Math.sin(a * 0.7) * 0.26, Math.sin(a) * orbitR)
+      if (planet.kind === 2) {
+        // Shepherd moon orbiting right inside Amethyst's tilted ring plane along the Encke gap!
+        const a = shared.uTime.value * 0.24 + 1.4
+        shepherd.value = a
+        const r = 1.45 + 0.84 * (2.5 - 1.45) // exact Encke gap radius
+        scratchMoon.set(Math.cos(a) * r, Math.sin(a) * r, 0).applyEuler(ringEuler)
+        moon.current.position.copy(scratchMoon)
+      } else {
+        // Viridian's eclipsing moon: orbits periodically across the sunlit face to cast a real eclipse shadow.
+        const a = shared.uTime.value * 0.16 + 0.9
+        const orbitR = 1.92
+        moon.current.position.set(Math.cos(a) * orbitR, Math.sin(a * 0.65) * 0.34, Math.sin(a) * orbitR)
+        moonPos.value.copy(moon.current.position).multiplyScalar(planet.radius).add(centreP.value)
+      }
     }
     const on = get().hover === planet.id && get().planet !== planet.id
     hover.value += ((on ? 1 : 0) - hover.value) * Math.min(1, dt * 7)
@@ -343,14 +522,16 @@ function World({ planet, detail, maps }: { planet: Planet; detail: number; maps:
     if (get().hover === planet.id) set({ hover: null })
   }
   return (
-    <group position={planet.position} scale={planet.radius}>
+    <group ref={root} position={planet.position} scale={planet.radius}>
       <group ref={body} rotation={[0.2, 0, 0.12]}>
         <mesh geometry={ball} material={surface} />
         {hasClouds && <mesh geometry={cloudShell} material={cloudMat} renderOrder={3} />}
+        {planet.kind === 0 && <points geometry={plumeGeo} material={plumeMat} renderOrder={4} />}
       </group>
       <mesh geometry={shell} material={halo} renderOrder={4} />
       {(planet.kind === 1 || planet.kind === 2) && <mesh ref={moon} geometry={moonGeo} material={moonMat} renderOrder={4} />}
-      {planet.ring && <PlanetRing {...planet.ring} centreP={centreP} size={planet.radius} />}
+      {planet.ring && <PlanetRing {...planet.ring} centreP={centreP} size={planet.radius} shepherd={shepherd} tier={tier} />}
+      {planet.kind === 4 && <VoiceRing radius={planet.radius} />}
       <mesh
         geometry={target}
         visible={false}
@@ -360,19 +541,42 @@ function World({ planet, detail, maps }: { planet: Planet; detail: number; maps:
         onClick={(e) => {
           if (!active() || Math.hypot(e.clientX - down.current.x, e.clientY - down.current.y) > 7) return
           e.stopPropagation()
-          set({ planet: planet.id })
+          // Clicking Echo while already focused triggers a live pole-to-pole harmonic replay pulse!
+          if (planet.id === 'echo' && get().planet === 'echo') {
+            session.echoPulse = 1
+            session.reactor.emit('touch', 0.9)
+            return
+          }
+          set({ planet: planet.id, tour: false })
         }}
       />
     </group>
   )
 }
-function PlanetRing({ inner, outer, tilt, centreP, size }: NonNullable<Planet['ring']> & { centreP: { value: Vector3 }; size: number }) {
+function PlanetRing({
+  inner, outer, tilt, centreP, size, shepherd, tier,
+}: NonNullable<Planet['ring']> & {
+  centreP: { value: Vector3 }
+  size: number
+  shepherd: { value: number }
+  tier: Tier
+}) {
   const shape = useGeometry(() => new RingGeometry(inner, outer, 192, 1))
   const material = useMaterial(() => ({
     vertexShader: plainVertex, fragmentShader: ringFragment, side: DoubleSide, ...layered,
-    uniforms: { uHole: holeAt, uInner: { value: inner }, uOuter: { value: outer }, uCentreP: centreP, uSize: { value: size } },
+    uniforms: { uHole: holeAt, uInner: { value: inner }, uOuter: { value: outer }, uCentreP: centreP, uSize: { value: size }, uShepherd: shepherd },
   }))
-  return <mesh geometry={shape} material={material} rotation={tilt} renderOrder={5} />
+  const rockGeo = useGeometry(() => ringRockGeometry(tier === 'low' ? 320 : 850, inner, outer), [tier, inner, outer])
+  const rockMat = useMaterial(() => ({
+    vertexShader: ringRockVertex, fragmentShader: ringRockFragment, transparent: true,
+    uniforms: { uHole: holeAt, uCentreP: centreP, uSize: { value: size } },
+  }))
+  return (
+    <group rotation={tilt}>
+      <mesh geometry={shape} material={material} renderOrder={5} />
+      <mesh geometry={rockGeo} material={rockMat} renderOrder={5} frustumCulled={false} />
+    </group>
+  )
 }
 
 export function Universe({ tier }: { tier: Tier }) {
@@ -416,10 +620,13 @@ export function Universe({ tier }: { tier: Tier }) {
   useEffect(() => () => history.map.value?.dispose(), [])
 
   useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05)
     const { reactor } = session
+    // Advance Keplerian planetary orbits gently around the black hole.
+    stepOrbits(shared.uTime.value)
     // Written from the first word on, long before the visitor sees the ring.
     const page = trace.historyHead
-    trace.step(Math.min(delta, 0.05), shared.uTime.value, reactor.level, reactor.bright)
+    trace.step(dt, shared.uTime.value, reactor.level, reactor.bright)
     if (page !== trace.historyHead) history.map.value!.needsUpdate = true
     history.head.value = (trace.historyHead + 0.5) / HISTORY
     if (group.current) group.current.visible = pose.cosmos > 0.002
@@ -430,13 +637,12 @@ export function Universe({ tier }: { tier: Tier }) {
       <points geometry={starShape} material={star} renderOrder={3} frustumCulled={false} />
       <points geometry={dustShape} material={dust} renderOrder={4} frustumCulled={false} />
       <Hole tier={tier} map={map} />
+      <OrbitTracks />
+      <Comets />
       <Structures tier={tier} />
       {planets.map((p) => (
-        <World key={p.id} planet={p} detail={quality.planetDetail} maps={planetMaps[p.kind]} />
+        <World key={p.id} planet={p} detail={quality.planetDetail} maps={planetMaps[p.kind]} tier={tier} />
       ))}
-      <group position={planets[4].position}>
-        <VoiceRing radius={planets[4].radius} />
-      </group>
     </group>
   )
 }

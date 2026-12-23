@@ -1,9 +1,12 @@
 import { Component, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Canvas } from '@react-three/fiber'
+import { musicPlayer } from './audio/player.ts'
+import { soundscape } from './audio/synth.ts'
 import { Director } from './core/Director.tsx'
 import { Governance } from './core/Governance.tsx'
 import { closeMic, watchInputs } from './core/mic.ts'
 import { guessTier, ratioFor, tiers, type QualityMode } from './core/quality.ts'
+import { realms } from './core/realms.ts'
 import { session } from './core/session.ts'
 import { set, useStore } from './core/store.ts'
 import { Eye } from './eye/Eye.tsx'
@@ -11,6 +14,7 @@ import { Assets } from './fx/Assets.tsx'
 import { Post } from './fx/Post.tsx'
 import { Atlas } from './ui/Atlas.tsx'
 import { Dock } from './ui/Dock.tsx'
+import { EyePicker } from './ui/EyePicker.tsx'
 import { Rail } from './ui/Rail.tsx'
 import { Scroller } from './ui/Scroller.tsx'
 import { Settings } from './ui/Settings.tsx'
@@ -77,7 +81,8 @@ function Scene() {
 }
 
 export function App() {
-  const { ready, lang, chapter, lost, planet } = useStore()
+  const { ready, lang, chapter, lost, planet, photoMode, eye } = useStore()
+  const [draggingFile, setDraggingFile] = useState(false)
   const [gpu] = useState(() => {
     const name = probe()
     const wish = new URLSearchParams(location.search).get('quality') as QualityMode | null
@@ -100,15 +105,54 @@ export function App() {
     const update = () => {
       session.calm = motion.matches
     }
+    const cleanupAudio = () => {
+      closeMic()
+      soundscape.stop()
+      musicPlayer.stop()
+    }
     update()
     motion.addEventListener('change', update)
-    addEventListener('pagehide', closeMic)
+    addEventListener('pagehide', cleanupAudio)
     const unwatch = watchInputs()
+
+    // Global drag-and-drop audio file support (MP3/WAV/OGG/M4A/FLAC).
+    let dragDepth = 0
+    const onEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      dragDepth++
+      setDraggingFile(true)
+    }
+    const onOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+    }
+    const onLeave = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (dragDepth === 0) setDraggingFile(false)
+    }
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault()
+      dragDepth = 0
+      setDraggingFile(false)
+      const file = [...(e.dataTransfer?.files ?? [])].find((f) => f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(f.name))
+      if (file) void musicPlayer.load(file)
+    }
+    addEventListener('dragenter', onEnter)
+    addEventListener('dragover', onOver)
+    addEventListener('dragleave', onLeave)
+    addEventListener('drop', onDrop)
+
     return () => {
       unwatch()
       motion.removeEventListener('change', update)
-      removeEventListener('pagehide', closeMic)
-      closeMic()
+      removeEventListener('pagehide', cleanupAudio)
+      removeEventListener('dragenter', onEnter)
+      removeEventListener('dragover', onOver)
+      removeEventListener('dragleave', onLeave)
+      removeEventListener('drop', onDrop)
+      cleanupAudio()
     }
   }, [])
 
@@ -127,14 +171,29 @@ export function App() {
         </Boundary>
       </div>
       <Scroller />
-      <div className="hud" data-ready={ready} data-chapter={chapter} inert={!ready}>
-        <h1>IrisVerse</h1>
+      <div className="hud" data-ready={ready} data-chapter={chapter} data-hidden={photoMode} inert={!ready || photoMode}>
+        <div className="brand">
+          <h1>IrisVerse</h1>
+          {(chapter === 'universe' || chapter === 'core') && <p className="realm-sub">{realms[eye].realmName[lang]}</p>}
+        </div>
+        <EyePicker />
         <Settings />
         <Rail />
         <Atlas />
         <Dock />
         <p className="enter">{t.enter}</p>
       </div>
+      {photoMode && (
+        <div className="photo-bar">
+          <button className="plain" onClick={() => { session.captureRequested = true }}>{t.capture} <kbd>P</kbd></button>
+          <button className="plain" onClick={() => set({ photoMode: false })}>{t.showHud} <kbd>H</kbd></button>
+        </div>
+      )}
+      {draggingFile && (
+        <div className="drop-veil" aria-live="polite">
+          <p>{t.dropAudio}</p>
+        </div>
+      )}
       <div className="veil" data-ready={ready} role="status">
         {!ready && <p>{t.loading}</p>}
       </div>

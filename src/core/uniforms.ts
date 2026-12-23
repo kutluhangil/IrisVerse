@@ -1,4 +1,4 @@
-import { Color, DataTexture, Matrix3, Texture, Vector3, Vector4 } from 'three'
+import { Color, DataTexture, Matrix3, Texture, Vector2, Vector3, Vector4 } from 'three'
 import { WAVES, restPupil, waveCode, type Reactor } from './reactor.ts'
 
 const blank = new Texture()
@@ -24,6 +24,19 @@ export const shared = {
   uDissolve: { value: 0 },
   uTunnel: { value: 0 },
   uCosmos: { value: 0 },
+  uScrollSpeed: { value: 0 },
+  uEchoPulse: { value: 0 },
+  uSingularity: { value: 0 },
+  uLensPos: { value: new Vector2(0.5, 0.5) },
+  uLensPull: { value: 0 },
+  uCoreKind: { value: 0 },
+  uRealmTintA: { value: new Color(1.0, 0.66, 0.28) },
+  uRealmTintB: { value: new Color(0.24, 0.82, 0.96) },
+  uRealmTintC: { value: new Color(0.10, 0.16, 0.30) },
+  uSkinTint: { value: new Color(1.0, 1.0, 1.0) },
+  uLashTint: { value: new Color(1.0, 1.0, 1.0) },
+  uScleraTint: { value: new Color(1.0, 1.0, 1.0) },
+  uArmillaryTint: { value: new Color(0.68, 0.50, 0.32) },
   uGoldLight: { value: new Color(1.0, 0.62, 0.22) },
   uBlink: { value: 0 },
   uLidUp: { value: 0 },
@@ -38,6 +51,7 @@ export const shared = {
   uEnv: { value: blank },
   uIris: { value: blank },
   uIrisData: { value: blank },
+  uScleraData: { value: blank },
   uPixel: { value: 1 },
   /** Rotation of the eyeball. */
   uGaze: { value: new Matrix3() },

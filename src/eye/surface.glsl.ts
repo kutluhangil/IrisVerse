@@ -1,4 +1,4 @@
-import { common, irisWaves, lids, studio, volume } from '../glsl/common.ts'
+import { common, irisWaves, lids, pbr, studio, volume } from '../glsl/common.ts'
 
 export const ballVertex = /* glsl */ `
 varying vec3 vLocal;
@@ -16,55 +16,118 @@ void main() {
 export const scleraFragment = /* glsl */ `
 ${common}
 ${lids}
+${pbr}
 ${volume}
-uniform sampler2D uSclera;
+uniform sampler2D uSclera, uScleraData;
 varying vec3 vLocal;
 varying vec3 vWorld;
 varying vec3 vNormalW;
+
+vec2 scleraUv(vec3 p) {
+  float phi = acos(clamp(p.z, -1.0, 1.0));
+  vec2 dir = p.xy / max(length(p.xy), 1e-4);
+  return 0.5 + dir * phi / 3.14159265;
+}
+
 void main() {
   vec3 p = normalize(vLocal);
   float phi = acos(clamp(p.z, -1.0, 1.0));
   vec2 dir = p.xy / max(length(p.xy), 1e-4);
-  vec2 uv = 0.5 + dir * phi / 3.14159265;
-  vec3 c = texture2D(uSclera, uv).rgb;
-  // Subsurface scattering through vascular sclera & conjunctiva: red wraps deeper than blue.
-  vec3 n = normalize(vNormalW);
-  vec3 key = normalize(vec3(0.58, 0.46, 0.67)), fill = normalize(vec3(-0.74, -0.28, 0.58));
+  vec2 uv = clamp(0.5 + dir * phi / 2.05, 0.002, 0.998);
+  vec3 nGeom = normalize(vNormalW);
+  vec3 v = normalize(cameraPosition - vWorld);
+
+  // Tangent frame on the eyeball for episcleral depth parallax & vessel micro-bump.
+  vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), nGeom) + vec3(1e-4, 0.0, 0.0));
+  vec3 B = normalize(cross(nGeom, T));
+  // View-dependent parallax offset: deeper sclera & episcleral veins shift subtly behind clear conjunctiva!
+  vec2 para = vec2(dot(v, T), dot(v, B)) * 0.0068;
+  vec2 deepUv = clamp(uv - para, 0.002, 0.998);
+
+  // Sample deep fibrous sclera albedo & deep episcleral veins at parallax-shifted depth.
+  vec3 base = texture2D(uSclera, deepUv).rgb;
+  vec3 datDeep = texture2D(uScleraData, deepUv).rgb;
+  // Sample crisp superficial conjunctival capillaries & tissue micro-relief at the surface.
+  vec3 datSup = texture2D(uScleraData, uv).rgb;
+  float supVein = datSup.r;
+  float deepVein = datDeep.g;
+  float tissue = datSup.b;
+
+  // Compute crisp micro-bump normal from raised superficial capillaries + collagen grain.
+  float e = 0.00095;
+  vec3 dL = texture2D(uScleraData, uv - vec2(e, 0.0)).rgb;
+  vec3 dR = texture2D(uScleraData, uv + vec2(e, 0.0)).rgb;
+  vec3 dD = texture2D(uScleraData, uv - vec2(0.0, e)).rgb;
+  vec3 dU = texture2D(uScleraData, uv + vec2(0.0, e)).rgb;
+  float hL = dL.r * 0.82 + dL.b * 0.18;
+  float hR = dR.r * 0.82 + dR.b * 0.18;
+  float hD = dD.r * 0.82 + dD.b * 0.18;
+  float hU = dU.r * 0.82 + dU.b * 0.18;
+  vec3 n = normalize(nGeom + T * (hL - hR) * 0.65 + B * (hD - hU) * 0.65);
+
+  // Infinite-resolution Type-I collagen micro-weave so extreme macro zoom never looks airbrushed.
+  float microCol = microFbm(p * 48.0);
+  vec3 c = base * uScleraTint * (0.955 + (tissue - 0.5) * 0.065 + (microCol - 0.5) * 0.058);
+
+  // Composite multi-depth biological blood vessels:
+  // 1) Deep episcleral veins (soft dusty rose-mauve veiled beneath translucent Tenon's capsule).
+  vec3 deepCol = vec3(0.74, 0.36, 0.42);
+  c = mix(c, c * mix(vec3(1.0), deepCol, 0.88), sat(deepVein * 0.52));
+  // 2) Crisp superficial conjunctival arterioles & capillaries (oxygenated ruby-crimson).
+  vec3 supCol = mix(vec3(0.78, 0.22, 0.24), vec3(0.56, 0.08, 0.10), smoothstep(0.18, 0.82, supVein));
+  c = mix(c, supCol, sat(supVein * 0.78));
+
+  // Pre-integrated hemoglobin subsurface scattering: red wraps deeper than blue while preserving clean ivory white.
+  vec3 key = normalize(vec3(0.58, 0.46, 0.67)), fill = normalize(vec3(-0.74, -0.22, 0.62));
   float k = dot(n, key);
-  vec3 wrap = vec3(0.76, 0.48, 0.38);
-  vec3 lit = max((k + wrap) / (1.0 + wrap), 0.0) * vec3(0.97, 0.96, 0.96);
-  lit += max((dot(n, fill) + wrap) / (1.0 + wrap), 0.0) * vec3(0.38, 0.24, 0.20);
-  // Soft hemoglobin subsurface blush along the terminator.
-  float sssBand = smoothstep(-0.35, 0.18, k) * (1.0 - smoothstep(0.18, 0.80, k));
-  lit += vec3(0.14, 0.032, 0.024) * sssBand;
+  vec3 wrap = vec3(0.84, 0.58, 0.48);
+  vec3 lit = max((k + wrap) / (1.0 + wrap), 0.0) * vec3(1.00, 0.99, 0.98);
+  lit += max((dot(n, fill) + wrap) / (1.0 + wrap), 0.0) * vec3(0.42, 0.36, 0.35);
+  // Subtle warm hemoglobin blush only at the shadow terminator.
+  float sssBand = smoothstep(-0.42, 0.10, k) * (1.0 - smoothstep(0.10, 0.68, k));
+  lit += vec3(0.10, 0.024, 0.020) * sssBand;
+
   float shade = lidShade(vWorld);
-  // Light passing through thin eyelid skin tints the contact shadow warm rose.
-  lit *= mix(vec3(shade * 0.84 + 0.16, shade * 0.94 + 0.04, shade * 0.92 + 0.04), vec3(shade), smoothstep(0.18, 0.88, shade));
-  c = pow(c, vec3(1.04)) * lit * 0.92;
+  // Light scattering through thin eyelid skin tints contact shadows warm rose-amber.
+  lit *= mix(vec3(shade * 0.85 + 0.15, shade * 0.93 + 0.04, shade * 0.91 + 0.04), vec3(shade), smoothstep(0.16, 0.86, shade));
+  c = pow(c, vec3(1.02)) * lit * 0.95;
+
+  // Moist vascularized plica semilunaris / medial caruncle transition right in the inner corner (left) & outer corner.
   vec2 planeQ = toPlane(vWorld);
-  // Warm moist pink vascular transition into the medial caruncle (left) & lateral corner (right).
   float corner = smoothstep(1.24, 1.62, length(planeQ));
-  float nasal = smoothstep(-1.02, -1.52, planeQ.x);
-  c = mix(c, c * vec3(0.84, 0.44, 0.42), nasal * 0.58);
-  c *= mix(vec3(1.0), vec3(0.56, 0.26, 0.22), corner * 0.72);
+  float nasal = smoothstep(-1.14, -1.52, planeQ.x) * smoothstep(0.56, 0.04, abs(planeQ.y + 0.06));
+  c = mix(c, c * vec3(0.92, 0.46, 0.45) + vec3(0.05, 0.01, 0.01) * shade, nasal * 0.52);
+  c *= mix(vec3(1.0), vec3(0.64, 0.30, 0.26), corner * 0.62);
+
+  // Wet conjunctival capillary specular sheen catching both key and nasal fill lights on raised vessel edges.
+  vec3 vesselSpec = ggxSpecular(n, v, key, mix(0.24, 0.09, supVein), vec3(0.032)) * vec3(1.0, 0.97, 0.95) * shade;
+  vesselSpec += ggxSpecular(n, v, fill, mix(0.26, 0.11, supVein), vec3(0.030)) * vec3(0.92, 0.96, 1.0) * shade * 0.72;
+  c += vesselSpec * (0.34 + supVein * 1.15);
+
   // Subconjunctival warm glow when sound energises the iris.
   float near = exp(-(phi - 0.52) * 5.5);
   c += uGoldLight * near * (uSnap * 0.34 + uLoud * 0.10 + uPunch * 0.22) * shade;
-  // Soft translucent scleral-corneal limbus wedge overlap.
-  float ring = smoothstep(0.495, 0.585, phi + (noise3(vec3(dir * 0.85, 0.2)).r - 0.5) * 0.025);
-  c *= mix(vec3(0.68, 0.76, 0.82), vec3(1.0), smoothstep(0.53, 0.67, phi));
-  c = mix(vec3(0.026, 0.040, 0.052) * shade, c, ring);
+
+  // Anatomical watch-crystal corneal-scleral limbus bevel with subtle radial Palisades of Vogt.
+  float ang = atan(dir.y, dir.x);
+  float palisades = (sin(ang * 92.0 + noise3(vec3(dir * 6.0, 0.3)).r * 4.0) * 0.5 + 0.5) * exp(-pow((phi - 0.545) / 0.028, 2.0));
+  float limbalNoise = (noise3(vec3(dir * 1.4, 0.2)).r - 0.5) * 0.020;
+  float ring = smoothstep(0.495, 0.575, phi + limbalNoise);
+  c *= mix(vec3(0.64, 0.74, 0.82), vec3(1.0), smoothstep(0.525, 0.655, phi));
+  c *= 1.0 - palisades * 0.075;
+  c = mix(vec3(0.024, 0.038, 0.050) * shade, c, ring);
   gl_FragColor = finite(vec4(c, 1.0));
 }
 `
 
-/** The wet tear film & curved lower tear meniscus: one seamless optical surface over cornea and sclera. */
+/** The wet tear film, raised-vessel micro-glint & curved tear meniscus: one seamless optical surface over cornea and sclera. */
 export const filmFragment = /* glsl */ `
 ${common}
 ${lids}
 ${irisWaves}
 ${studio}
 ${volume}
+uniform sampler2D uScleraData;
 varying vec3 vLocal;
 varying vec3 vWorld;
 varying vec3 vNormalW;
@@ -72,40 +135,69 @@ void main() {
   vec3 v = normalize(cameraPosition - vWorld);
   vec3 n = normalize(vNormalW);
   float r = length(vLocal.xy);
-  float white = smoothstep(0.96, 1.12, r);
-  // Conjunctiva has gentle organic micro-texture; cornea is optically glass-smooth.
-  vec3 wob = noise3(vLocal * 0.65 + vec3(0.0, uTime * 0.003, 0.0)).rgb - 0.48;
-  vec3 fine = noise3(vLocal * 2.9).rgb - 0.48;
-  n = normalize(n + wob * mix(0.006, 0.15, white) + fine * mix(0.0, 0.11, white));
+  float white = smoothstep(0.95, 1.10, r);
+
+  // Sample raised superficial blood vessels & conjunctival tissue grain to ripple the wet tear film organically.
+  vec3 pLocal = normalize(vLocal);
+  float phi = acos(clamp(pLocal.z, -1.0, 1.0));
+  vec2 dir = pLocal.xy / max(length(pLocal.xy), 1e-4);
+  vec2 sUv = clamp(0.5 + dir * phi / 2.05, 0.002, 0.998);
+  float e = 0.00095;
+  vec3 dL = texture2D(uScleraData, sUv - vec2(e, 0.0)).rgb;
+  vec3 dR = texture2D(uScleraData, sUv + vec2(e, 0.0)).rgb;
+  vec3 dD = texture2D(uScleraData, sUv - vec2(0.0, e)).rgb;
+  vec3 dU = texture2D(uScleraData, sUv + vec2(0.0, e)).rgb;
+  float vGradX = (dL.r - dR.r) * 0.78 + (dL.b - dR.b) * 0.22;
+  float vGradY = (dD.r - dU.r) * 0.78 + (dD.b - dU.b) * 0.22;
+  vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-4, 0.0, 0.0));
+  vec3 B = normalize(cross(n, T));
+
+  // Conjunctiva has gentle moist organic micro-relief + raised vessel ridges; cornea stays optically glass-smooth.
+  vec3 wob = noise3(vLocal * 0.75 + vec3(0.0, uTime * 0.003, 0.0)).rgb - 0.48;
+  vec3 fine = noise3(vLocal * 3.8).rgb - 0.48;
+  n = normalize(
+    n
+    + wob * mix(0.005, 0.085, white)
+    + fine * mix(0.0, 0.062, white)
+    + (T * vGradX + B * vGradY) * 0.72 * white
+  );
   vec4 w = irisWaves(r);
   n = normalize(n + vec3(vLocal.xy / max(r, 1e-3), 0.0) * w.w * 2.0 * (1.0 - white));
+
   vec2 q = toPlane(vWorld);
-  vec2 e = lidEdges(q.x);
-  // Realistic soft curved tear meniscus hugging the lower lid margin (never a harsh blue bar).
-  float distLow = q.y - e.y;
-  float pool = exp(-pow((distLow - 0.018) / 0.028, 2.0)) * smoothstep(-1.55, -1.05, q.x) * smoothstep(1.75, 1.15, q.x);
-  // Subtle upper tear meniscus right below the upper lid margin.
-  float poolUp = exp(-pow((e.x - q.y - 0.014) / 0.020, 2.0)) * 0.45;
-  n = normalize(n + vec3(0.0, 0.62 * pool - 0.35 * poolUp, 0.18 * (pool + poolUp)));
-  // Real corneal Fresnel (F0 ~= 0.025 for IOR 1.376).
+  vec2 eLid = lidEdges(q.x);
+  // Crisp realistic curved tear-film meniscus hugging lower lid, upper lid, and pooling in the inner lacrimal lake!
+  float distLow = q.y - eLid.y;
+  float distUp = eLid.x - q.y;
+  float pool = exp(-pow((distLow - 0.017) / 0.026, 2.0)) * smoothstep(-1.62, -1.10, q.x) * smoothstep(1.75, 1.15, q.x);
+  float poolUp = exp(-pow((distUp - 0.013) / 0.019, 2.0)) * 0.58;
+  float cornerPool = exp(-dot((q - vec2(-1.38, -0.14)) / vec2(0.20, 0.14), (q - vec2(-1.38, -0.14)) / vec2(0.20, 0.14))) * 0.90;
+  n = normalize(n + vec3(-0.32 * cornerPool, 0.72 * pool - 0.40 * poolUp, 0.24 * (pool + poolUp + cornerPool)));
+
+  // Real corneal/tear-film Fresnel (F0 ~= 0.026 for IOR 1.376).
   float ndv = clamp(dot(n, v), 0.0, 1.0);
-  float fres = 0.025 + 0.975 * pow(1.0 - ndv, 5.0);
+  float fres = 0.026 + 0.974 * pow(1.0 - ndv, 5.0);
   vec3 env = studio(reflect(-v, n));
-  float open = smoothstep(0.0, 0.11, e.x - q.y) * smoothstep(-0.025, 0.015, distLow);
-  // Upper lashes softly shadow the top of the corneal reflection.
-  float lash = 1.0 - 0.58 * (1.0 - smoothstep(0.07, 0.36, e.x - q.y));
-  vec3 c = env * fres * mix(2.75, 1.75, white) * open * lash;
-  // Crisp natural studio key glint on cornea & wet meniscus.
+  float open = smoothstep(0.0, 0.10, distUp) * smoothstep(-0.024, 0.014, distLow);
+  // Upper lashes softly shadow the top of the reflection.
+  float lash = 1.0 - 0.56 * (1.0 - smoothstep(0.06, 0.35, distUp));
+  vec3 c = env * fres * mix(2.75, 2.35, white) * open * lash;
+
+  // Dual-lobe wet catchlights: crisp studio specular on cornea/vessels + bright liquid tear meniscus on BOTH corners!
   vec3 keyDir = normalize(vec3(0.58, 0.46, 0.67));
-  float glintCornea = pow(max(dot(reflect(-v, n), keyDir), 0.0), 320.0) * (1.0 - white * 0.45);
-  float glintMeniscus = pow(max(dot(reflect(-v, n), normalize(vec3(0.35, 0.65, 0.66))), 0.0), 90.0) * pool;
-  c += vec3(1.0, 0.97, 0.92) * (glintCornea * 1.15 + glintMeniscus * 0.42) * open * lash;
-  // Soft warm-neutral tear liquid sheen (zero neon blue tint).
-  c += vec3(0.95, 0.86, 0.82) * pool * open * 0.024;
+  vec3 fillDir = normalize(vec3(-0.62, 0.42, 0.66));
+  vec3 rVec = reflect(-v, n);
+  float glintCornea = pow(max(dot(rVec, keyDir), 0.0), 320.0) * (1.0 - white * 0.35);
+  float glintWetSclera = (pow(max(dot(rVec, keyDir), 0.0), 92.0) * 0.32 + pow(max(dot(rVec, fillDir), 0.0), 54.0) * 0.28) * white;
+  float glintMeniscus = (pow(max(dot(rVec, normalize(vec3(0.32, 0.68, 0.66))), 0.0), 64.0) + pow(max(dot(rVec, normalize(vec3(-0.42, 0.64, 0.64))), 0.0), 52.0) * 0.85) * (pool + cornerPool * 0.90);
+  float glintUpper = pow(max(dot(rVec, normalize(vec3(0.25, -0.58, 0.76))), 0.0), 64.0) * poolUp;
+  c += vec3(1.0, 0.97, 0.94) * (glintCornea * 1.15 + glintWetSclera + glintMeniscus * 0.72 + glintUpper * 0.34) * open * lash;
+  // Soft warm-neutral tear liquid sheen in the meniscus & inner corner lake.
+  c += vec3(0.96, 0.88, 0.85) * (pool + cornerPool * 0.85) * open * 0.045;
   c += uGoldLight * uSnap * 0.04 * open;
   float near = smoothstep(0.02, 0.5, length(cameraPosition - vWorld));
   float fade = near * smoothstep(0.0, 0.35, uLens);
-  gl_FragColor = finite(vec4(c * fade, sat(fres * 0.78 + pool * 0.12) * open * fade));
+  gl_FragColor = finite(vec4(c * fade, sat(fres * 0.80 + (pool + cornerPool * 0.6) * 0.16) * open * fade));
 }
 `
 
@@ -385,7 +477,7 @@ void main() {
   color += (color * 1.4 + 0.02) * uGoldLight * bounce * (uSnap * 3.6 + uPunch * 2.2 + uLoud * 0.9 + uLevel * 0.22);
   // Beyond the photograph the frame falls into shadow.
   vec2 o = max(abs(photo(vPlane) - 0.5) - 0.5, 0.0);
-  color *= exp(-dot(o, o) * 40.0);
+  color *= uSkinTint * exp(-dot(o, o) * 40.0);
   gl_FragColor = finite(vec4(color, 1.0));
 }
 `
@@ -462,12 +554,12 @@ void main() {
   vec3 key = normalize(vec3(0.55, 0.62, 0.56)), rim = normalize(vec3(-0.85, 0.05, 0.30));
   float k = pow(max(0.0, sqrt(max(0.0, 1.0 - pow(abs(dot(t, normalize(key + v))), 2.0)))), 84.0);
   float r = pow(max(0.0, sqrt(max(0.0, 1.0 - pow(abs(dot(t, normalize(rim + v))), 2.0)))), 48.0);
-  // Subtle warm dark-brown keratin base tapering slightly warmer toward translucent tips.
-  vec3 c = mix(vec3(0.011, 0.0072, 0.0055), vec3(0.024, 0.014, 0.009), vT * 0.65);
-  c += vec3(0.52, 0.44, 0.36) * k * 0.18 * (1.0 - 0.88 * smoothstep(0.0, 0.35, uBlink));
-  // Marschner TT backlit chestnut rim glow along the fine strand edge.
+  // Subtle dark-brown keratin base modulated per eye phenotype, tapering warmer toward translucent tips.
+  vec3 c = mix(vec3(0.011, 0.0072, 0.0055), vec3(0.024, 0.014, 0.009), vT * 0.65) * uLashTint;
+  c += vec3(0.52, 0.44, 0.36) * uLashTint * k * 0.18 * (1.0 - 0.88 * smoothstep(0.0, 0.35, uBlink));
+  // Marschner TT backlit rim glow along the fine strand edge.
   float tt = (0.35 + 0.65 * abs(vAcross)) * smoothstep(0.2, 0.9, vT);
-  c += vec3(0.42, 0.19, 0.08) * r * tt * smoothstep(0.6, -1.4, vWorld.x) * 0.48;
+  c += vec3(0.42, 0.19, 0.08) * uLashTint * r * tt * smoothstep(0.6, -1.4, vWorld.x) * 0.48;
   c *= 1.0 - 0.42 * uBlink;
   c += uGoldLight * (uSnap * 0.28 + uPunch * 0.15) * smoothstep(0.9, 0.0, vT) * 0.32;
   alpha *= smoothstep(0.10, 0.9, length(cameraPosition - vWorld));

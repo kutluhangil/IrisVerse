@@ -3,7 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { CustomBlending, DoubleSide, Matrix3, OneFactor, OneMinusSrcAlphaFactor, Vector3, type Group, type Texture } from 'three'
 import anatomy from './anatomy.json' with { type: 'json' }
 import { settings, type Tier } from '../core/quality.ts'
-import { eyePose } from '../core/Director.tsx'
+import { eyePose, pose } from '../core/Director.tsx'
 import { useGeometry, useMaterial } from '../fx/useMaterial.ts'
 import { filmGeometry, irisGeometry, lashMesh, lidMesh, scleraGeometry } from './geometry.ts'
 import { irisFragment, irisVertex } from './iris.glsl.ts'
@@ -22,6 +22,8 @@ export function Eye({ tier, skin, sclera }: { tier: Tier; skin: Texture; sclera:
     () => ({
       vertexShader: irisVertex,
       fragmentShader: irisFragment,
+      transparent: true,
+      depthWrite: false,
       uniforms: local,
       defines: { RELIEF: quality.relief },
     }),
@@ -78,6 +80,7 @@ export function Eye({ tier, skin, sclera }: { tier: Tier; skin: Texture; sclera:
     group.worldToLocal(local.uEyeCam.value)
     local.uEyeToWorld.value.setFromMatrix4(group.matrixWorld)
     // Once the camera is through, the eye is behind it.
+    iris.depthWrite = pose.dissolve < 0.002
     group.visible = eyePose.visible
     face.current.visible = eyePose.faceVisible
     pixel.value = (Math.tan((eyePose.fov * Math.PI) / 360) * 1.1) / size.height
@@ -86,7 +89,7 @@ export function Eye({ tier, skin, sclera }: { tier: Tier; skin: Texture; sclera:
   return (
     <>
       <group ref={ball}>
-        <mesh geometry={irisShape} material={iris} frustumCulled={false} />
+        <mesh geometry={irisShape} material={iris} renderOrder={3} frustumCulled={false} />
         <mesh geometry={whiteShape} material={white} frustumCulled={false} />
         <mesh geometry={filmShape} material={film} renderOrder={20} frustumCulled={false} />
       </group>

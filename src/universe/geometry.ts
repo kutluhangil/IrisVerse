@@ -187,3 +187,118 @@ export function dustGeometry(count = 1400) {
   g.setAttribute('aDust', new BufferAttribute(data, 4))
   return g
 }
+
+/** 3D volcanic ash & incandescent ember sparks drifting upward from Ember's surface. */
+export function emberPlumeGeometry(count = 420) {
+  const random = mulberry(109)
+  const data = new Float32Array(count * 4)
+  for (let i = 0; i < count; i++) {
+    // theta, sin(phi), phase, random seed
+    data.set([random() * TAU, random() * 2 - 1, random(), random()], i * 4)
+  }
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3))
+  g.setAttribute('aPlume', new BufferAttribute(data, 4))
+  return g
+}
+
+/** Faceted 3D icy rock boulder instanced inside Amethyst's ring plane (respects Cassini & Encke gaps). */
+export function ringRockGeometry(count = 850, inner = 1.45, outer = 2.5) {
+  const random = mulberry(131)
+  // Low-poly 8-face faceted asteroid octahedron.
+  const verts = [
+    [0, 0.75, 0], [0.95, 0.08, 0.15], [0.05, -0.05, 0.92],
+    [-0.90, 0.06, -0.10], [-0.08, -0.04, -0.88], [0, -0.78, 0],
+  ]
+  const faces = [
+    [0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1],
+    [5, 2, 1], [5, 3, 2], [5, 4, 3], [5, 1, 4],
+  ]
+  const pos: number[] = []
+  const norm: number[] = []
+  for (const [ia, ib, ic] of faces) {
+    const a = verts[ia], b = verts[ib], c = verts[ic]
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2]
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
+    const nl = Math.hypot(nx, ny, nz) || 1
+    nx /= nl; ny /= nl; nz /= nl
+    pos.push(...a, ...b, ...c)
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz)
+  }
+  const g = new InstancedBufferGeometry()
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
+  g.setAttribute('normal', new BufferAttribute(new Float32Array(norm), 3))
+  const seed = new Float32Array(count * 4)
+  for (let i = 0; i < count; i++) {
+    let k = random()
+    // Keep the Cassini Division (0.62) and Encke Gap (0.84) crystal clear.
+    if (Math.abs(k - 0.62) < 0.036) k = (k + 0.12) % 1
+    if (Math.abs(k - 0.84) < 0.018) k = (k + 0.08) % 1
+    const r = inner + k * (outer - inner)
+    seed.set([random() * TAU, r, (random() + random() - 1) * 0.022, random()], i * 4)
+  }
+  g.setAttribute('aRock', new InstancedBufferAttribute(seed, 4))
+  g.instanceCount = count
+  return g
+}
+
+/** Dual-ribbon strip geometry for passing deep-space comets (ion tail + curved dust tail). */
+export function cometTailGeometry(segments = 36) {
+  const pos: number[] = []
+  const uv: number[] = []
+  const idx: number[] = []
+  // Two crossed ribbons (horizontal + vertical) so the tail has volume from every angle.
+  for (let plane = 0; plane < 2; plane++) {
+    const base = plane * (segments + 1) * 2
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments
+      for (let side = -1; side <= 1; side += 2) {
+        pos.push(plane === 0 ? side : 0, plane === 1 ? side : 0, t)
+        uv.push(t, side * 0.5 + 0.5)
+      }
+      if (i < segments) {
+        const a = base + i * 2
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
+      }
+    }
+  }
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2))
+  g.setIndex(idx)
+  return g
+}
+
+/** Open-ended tapered twin-cone mesh for black hole relativistic polar plasma jets. */
+export function jetConeGeometry(radial = 48, height = 36) {
+  const pos: number[] = []
+  const uv: number[] = []
+  const idx: number[] = []
+  for (let pole = -1; pole <= 1; pole += 2) {
+    const base = (pole < 0 ? 0 : 1) * (height + 1) * (radial + 1)
+    for (let j = 0; j <= height; j++) {
+      const v = j / height // 0 near black hole pole -> 1 far in deep space
+      const y = pole * (1.7 + v * 15.5)
+      const r = 0.28 + Math.pow(v, 1.35) * 2.4
+      for (let i = 0; i <= radial; i++) {
+        const u = i / radial
+        const a = u * TAU
+        pos.push(Math.cos(a) * r, y, Math.sin(a) * r)
+        uv.push(u, v)
+      }
+    }
+    for (let j = 0; j < height; j++) {
+      for (let i = 0; i < radial; i++) {
+        const a = base + j * (radial + 1) + i
+        const b = a + radial + 1
+        idx.push(a, b, a + 1, a + 1, b, b + 1)
+      }
+    }
+  }
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2))
+  g.setIndex(idx)
+  return g
+}

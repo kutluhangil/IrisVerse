@@ -1,4 +1,4 @@
-import { common, irisWaves, spaceWaves, studio, volume } from '../glsl/common.ts'
+import { common, irisWaves, spaceEnv, spaceWaves, studio, volume } from '../glsl/common.ts'
 
 /**
  * Cut crystal without a transmission pass. Two refracted lookups into the
@@ -22,7 +22,7 @@ vec3 petal(vec2 at, float seed) {
   return texture2D(uIris, 0.5 + vec2(cos(a), sin(a)) * r * 0.476).rgb;
 }
 /** at: position across and along the crystal. Includes RGB chromatic dispersion. */
-vec3 crystal(vec3 n, vec3 v, vec3 body, vec2 at, float edge, float seed) {
+vec3 crystal(vec3 n, vec3 v, vec3 body, vec2 at, float edge, float seed, float spaceMix) {
   float f = pow(1.0 - sat(dot(n, v)), 3.2);
   // Prismatic RGB chromatic dispersion across 3 distinct refractive indices.
   vec3 bentR = refract(-v, n, 0.62);
@@ -40,11 +40,16 @@ vec3 crystal(vec3 n, vec3 v, vec3 body, vec2 at, float edge, float seed) {
   float face = 0.24 + 0.98 * pow(max(dot(n, key), 0.0), 1.5) + 0.32 * max(dot(n, normalize(vec3(-0.7, -0.4, 0.4))), 0.0);
   vec3 c = (near * near * 1.75 + near * 0.36) * face + far * far * 0.78 * (0.4 + grain.r);
   c = mix(c, c * (body * 2.25 + 0.25), 0.44);
-  c += studio(reflect(-v, n)) * (0.12 + 0.98 * f);
-  vec3 refrEnv = vec3(
-    studio(normalize(bentR + (grain.rgb - 0.45) * 0.65)).r,
-    studio(normalize(bent + (grain.rgb - 0.45) * 0.65)).g,
-    studio(normalize(bentB + (grain.rgb - 0.45) * 0.65)).b
+  vec3 reflDir = reflect(-v, n);
+  vec3 envRefl = mix(studio(reflDir), spaceEnv(reflDir) * 1.5, spaceMix);
+  c += envRefl * (0.12 + 0.98 * f);
+  vec3 dR = normalize(bentR + (grain.rgb - 0.45) * 0.65);
+  vec3 dG = normalize(bent + (grain.rgb - 0.45) * 0.65);
+  vec3 dB = normalize(bentB + (grain.rgb - 0.45) * 0.65);
+  vec3 refrEnv = mix(
+    vec3(studio(dR).r, studio(dG).g, studio(dB).b),
+    vec3(spaceEnv(dR).r, spaceEnv(dG).g, spaceEnv(dB).b) * 1.5,
+    spaceMix
   );
   c += refrEnv * 0.20;
   // Thin-film spectral iridescence, strongest at glancing angles.
@@ -112,6 +117,7 @@ export const growthFragment = /* glsl */ `
 ${common}
 ${irisWaves}
 ${studio}
+${spaceEnv}
 ${volume}
 varying vec3 vWorld;
 varying vec3 vColor;
@@ -127,10 +133,11 @@ void main() {
   vec3 w = fwidth(vEdge);
   vec3 e = 1.0 - smoothstep(w * 0.4, w * 1.5 + 0.004, vEdge);
   float edge = max(e.x, max(e.y, e.z));
-  vec3 c = crystal(n, v, vColor, vAt, edge * 0.8, vSeed);
+  float depth = max(0.0, IRIS_Z - vWorld.z);
+  float spaceMix = sat(smoothstep(0.6, 5.5, depth) * uTunnel);
+  vec3 c = crystal(n, v, vColor, vAt, edge * 0.8, vSeed, spaceMix);
   vec4 wave = irisWaves(vRadius);
   c += wave.rgb * (0.35 + vColor);
-  float depth = max(0.0, IRIS_Z - vWorld.z);
   c *= mix(0.20, 1.0, uTunnel) * exp(-depth * 0.035) * (1.0 + uCharge * 0.6);
   // Passing within arm's reach would fill the frame, so the nearest tips melt.
   float near = length(cameraPosition - vWorld);
@@ -178,6 +185,7 @@ void main() {
 export const beltFragment = /* glsl */ `
 ${common}
 ${studio}
+${spaceEnv}
 ${volume}
 uniform vec3 uCentre;
 varying vec3 vWorld;
@@ -191,7 +199,7 @@ void main() {
   vec3 v = normalize(cameraPosition - vWorld);
   vec3 n = facet(vWorld, v);
   vec3 e = 1.0 - smoothstep(fwidth(vEdge) * 0.5, fwidth(vEdge) * 1.6 + 0.01, vEdge);
-  vec3 c = crystal(n, v, vColor, vAt, max(e.x, max(e.y, e.z)) * 0.3, vSeed) * 0.6;
+  vec3 c = crystal(n, v, vColor, vAt, max(e.x, max(e.y, e.z)) * 0.3, vSeed, 1.0) * 0.6;
   vec3 l = normalize(uCentre - vWorld);
   c += vColor * vec3(1.0, 0.72, 0.42) * max(dot(n, l), 0.0) * 1.5;
   c += vWave * (0.4 + vColor);

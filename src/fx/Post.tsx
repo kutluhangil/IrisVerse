@@ -6,39 +6,64 @@ import {
 } from 'postprocessing'
 import { settings, type Tier } from '../core/quality.ts'
 import { session } from '../core/session.ts'
+import { get } from '../core/store.ts'
 import { shared } from '../core/uniforms.ts'
 import { smoothstep } from '../core/math.ts'
 import { pose } from '../core/Director.tsx'
 
-/** Lateral colour from the lens. Strongest in the corners and after a clap. */
+/**
+ * Lateral lens aberration + subtle cursor micro-gravitational lensing in deep space.
+ * Strongest in the corners, during fast warp passage, and after a clap.
+ */
 class Prism extends Effect {
   constructor() {
     super('Prism', /* glsl */ `
       uniform float amount;
+      uniform vec2 lensPos;
+      uniform float lensPull;
+      uniform float aspect;
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-        vec2 d = uv - 0.5; vec2 o = d * dot(d, d) * amount;
-        outputColor = vec4(texture2D(inputBuffer, uv + o).r, inputColor.g, texture2D(inputBuffer, uv - o).b, inputColor.a);
+        vec2 sampleUv = uv;
+        // Whisper-subtle micro-gravitational Einstein ripple around cursor movement in space.
+        if (lensPull > 0.0005) {
+          vec2 delta = uv - lensPos;
+          vec2 scaled = vec2(delta.x * aspect, delta.y);
+          float r2 = dot(scaled, scaled);
+          float falloff = exp(-r2 * 26.0) / (r2 + 0.014);
+          sampleUv -= delta * falloff * lensPull * 0.0022;
+        }
+        vec2 d = sampleUv - 0.5;
+        vec2 o = d * dot(d, d) * amount;
+        vec3 base = texture2D(inputBuffer, sampleUv).rgb;
+        outputColor = vec4(
+          texture2D(inputBuffer, sampleUv + o).r,
+          base.g,
+          texture2D(inputBuffer, sampleUv - o).b,
+          inputColor.a
+        );
       }`, {
       blendFunction: BlendFunction.NORMAL,
       attributes: EffectAttribute.CONVOLUTION,
-      uniforms: new Map([['amount', new Uniform(0)]]),
+      uniforms: new Map<string, Uniform>([
+        ['amount', new Uniform(0)],
+        ['lensPos', new Uniform(new Vector2(0.5, 0.5))],
+        ['lensPull', new Uniform(0)],
+        ['aspect', new Uniform(1.6)],
+      ]),
     })
   }
 }
 /**
- * Hybrid tone curve, vignette and film grain.
- * Keeps the eye portrait untouched and uses a zero-black-lift cinematic ACES/filmic
- * curve in space so deep black voids stay pure obsidian while bright plasma rolls off smoothly.
+ * Hybrid tone curve, vignette, singularity flash and film grain.
+ * Keeps the eye portrait untouched and uses a zero-black-lift cinematic curve in space.
  */
 class Finish extends Effect {
   constructor() {
     super('Finish', /* glsl */ `
-      uniform float clock; uniform float dark; uniform float cosmos; uniform vec2 pixels;
+      uniform float clock; uniform float dark; uniform float cosmos; uniform float flash; uniform vec2 pixels;
       float g(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + clock * 43.1) * 43758.5453); }
       vec3 spaceTone(vec3 x) {
-        // Subtle contrast anchor so deep space stays pure black while bright highlights preserve hue.
         vec3 c = max(x, vec3(0.0));
-        // Khronos PBR Neutral-inspired highlight compression with slight filmic toe.
         float startCompression = 0.78;
         float desaturation = 0.16;
         float mn = min(c.r, min(c.g, c.b));
@@ -52,7 +77,6 @@ class Finish extends Effect {
           float gDesat = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
           c = mix(c, vec3(newPeak), gDesat);
         }
-        // Rich micro-contrast punch strictly in space.
         return max(c, vec3(0.0));
       }
       vec3 eyeTone(vec3 c) {
@@ -70,6 +94,8 @@ class Finish extends Effect {
         vec3 eTone = eyeTone(c);
         vec3 sTone = spaceTone(c * 1.06);
         c = mix(eTone, sTone, smoothstep(0.05, 0.85, cosmos));
+        // Brief golden-white photon flash when diving through the event horizon.
+        c = mix(c, vec3(1.0, 0.93, 0.80), clamp(flash, 0.0, 1.0));
         float n = g(floor(uv * pixels)) - 0.5;
         c += n * (0.005 + 0.008 * sqrt(clamp(dot(c, vec3(0.333)), 0.0, 1.0)));
         outputColor = vec4(max(c, 0.0), inputColor.a);
@@ -79,6 +105,7 @@ class Finish extends Effect {
         ['clock', new Uniform(0)],
         ['dark', new Uniform(0.5)],
         ['cosmos', new Uniform(0)],
+        ['flash', new Uniform(0)],
         ['pixels', new Uniform(new Vector2(1, 1))],
       ]),
     })
@@ -108,20 +135,38 @@ export function Post({ tier }: { tier: Tier }) {
   useEffect(() => {
     chain.composer.setSize(size.width, size.height, false)
     ;(chain.finish.uniforms.get('pixels')!.value as Vector2).set(size.width * viewport.dpr, size.height * viewport.dpr)
+    chain.prism.uniforms.get('aspect')!.value = size.width / Math.max(1, size.height)
   }, [chain, size, viewport.dpr])
 
   useFrame((_, delta) => {
     const { reactor } = session
     const speed = smoothstep(0.42, 0.56, session.progress) * (1 - smoothstep(0.58, 0.74, session.progress))
-    // The iris itself gets brighter with a loud voice. Its glow must not follow,
-    // or a grey veil would settle over the black of the pupil.
+    const warpPull = Math.min(1, shared.uScrollSpeed.value * 1.8) * speed
     chain.bloom.intensity =
-      0.42 + 0.12 * pose.cosmos + 0.45 * pose.tunnel * (1 - pose.cosmos) + 0.12 * reactor.snap - 0.16 * reactor.loud * (1 - pose.cosmos)
-    chain.prism.uniforms.get('amount')!.value = session.calm ? 0.004 : 0.008 + 0.09 * reactor.punch + 0.022 * speed
+      0.40 + 0.12 * pose.cosmos + 0.22 * pose.tunnel * (1 - pose.cosmos) + 0.12 * reactor.snap - 0.16 * reactor.loud * (1 - pose.cosmos)
+    chain.prism.uniforms.get('amount')!.value = session.calm ? 0.004 : 0.008 + 0.09 * reactor.punch + 0.022 * speed + 0.045 * warpPull
+    ;(chain.prism.uniforms.get('lensPos')!.value as Vector2).copy(shared.uLensPos.value)
+    chain.prism.uniforms.get('lensPull')!.value = session.calm ? 0 : shared.uLensPull.value
     chain.finish.uniforms.get('clock')!.value = shared.uTime.value % 10
     chain.finish.uniforms.get('dark')!.value = 0.28 + 0.3 * pose.cosmos
     chain.finish.uniforms.get('cosmos')!.value = pose.cosmos
+    chain.finish.uniforms.get('flash')!.value = shared.uSingularity.value
     chain.composer.render(delta)
+
+    // Capture a clean full-resolution PNG right after render while the drawing buffer is fresh.
+    if (session.captureRequested) {
+      session.captureRequested = false
+      const tag = get().planet ?? get().chapter
+      gl.domElement.toBlob((blob) => {
+        if (!blob) return
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `IrisVerse-${tag}-${Date.now()}.png`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 4000)
+      }, 'image/png')
+    }
   }, 1)
   return null
 }

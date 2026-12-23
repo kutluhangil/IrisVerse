@@ -78,9 +78,12 @@ void main() {
   // Undo resting corneal magnification so iris radius maps 1:1 with anatomy.
   float r = rho * (1.132 - 0.105 * min(rho * rho, 1.2));
   float a = atan(q.y, q.x);
-  // Subtle organic serrated pupillary ruff border.
+  // Subtle organic serrated pupillary ruff border; smoothly dilates open like a macro lens during entry.
   float edge = (texture2D(uDetail, vec2(a / TAU * 4.0, 0.21)).r - 0.5) * 0.75 + (texture2D(uDetail, vec2(a / TAU * 11.0, 0.45)).r - 0.5) * 0.25;
-  float rp = uPupil * (1.0 + edge * 0.038);
+  float rpBase = uPupil * (1.0 + edge * 0.038);
+  float apertureOpen = pow(sat(uDissolve), 1.32);
+  float silkEdge = (texture2D(uDetail, vec2(a / TAU * 2.0, 0.35 + uDissolve * 0.2)).b - 0.5) * 0.028 * sat(uDissolve * 2.0);
+  float rp = mix(rpBase, 1.04, apertureOpen) + silkEdge;
   if (r < rp) discard;
 
   vec4 wave = irisWaves(r);
@@ -194,18 +197,20 @@ void main() {
   color += uPunch * base * (0.12 + 0.32 * stroma);
   color += wave.rgb * (0.032 + data.g * 0.24 + gold * 0.44 + net * 0.30) + base * dot(wave.rgb, vec3(0.38));
 
-  // Iris dissolves cleanly into cosmic light as the camera enters the pupil.
-  float grain = noise3(vec3(q.xy * 1.7, 0.31)).b * 0.62 + d2.b * 0.38;
-  float front = uDissolve * 1.10 - 0.10 + (0.5 - s) * 0.22 * uDissolve;
+  // Smooth optical aperture feathering & subtle realm-tinted caustic rim as camera glides through the pupil.
+  float irisAlpha = 1.0;
   if (uDissolve > 0.001) {
-    if (grain < front) discard;
-    float ember = 1.0 - smoothstep(0.0, 0.055, grain - front);
-    color += mix(uGoldLight, vec3(0.28, 0.88, 1.0), smoothstep(0.3, 0.8, s)) * ember * 2.1 * sat(uDissolve * 5.0);
+    float rimDist = max(r - rp, 0.0);
+    float feather = smoothstep(0.0, 0.04 + 0.28 * uDissolve, rimDist);
+    float rimGlow = exp(-rimDist * rimDist * 140.0) * smoothstep(0.0, 0.22, uDissolve) * (1.0 - smoothstep(0.75, 1.0, uDissolve));
+    vec3 rimCol = mix(uRealmTintA, uRealmTintB, 0.5 + 0.5 * sin(a * 3.0 + uTime * 0.5));
+    color *= mix(1.0, 0.26, smoothstep(0.0, 0.90, uDissolve));
+    color += rimCol * rimGlow * 0.42;
+    irisAlpha = feather * (1.0 - smoothstep(0.72, 1.0, uDissolve));
   }
-  color *= 1.0 + uCrystal * 0.22;
 
   // Soft pupillary ruff thickness & velvety depth at the pupil border.
-  color *= mix(0.38, 1.0, smoothstep(0.0, 0.048, s));
+  color *= mix(0.28, 1.0, smoothstep(0.0, 0.065, s));
 
   // Realistic optical limbus: soft dark slate-blue scleral wedge overlap around the outer iris.
   float limbalInner = 1.0 - smoothstep(0.79, 0.965, surface);
@@ -213,6 +218,6 @@ void main() {
   color *= mix(1.0 - smoothstep(0.92, 1.02, r), 0.32 + 0.68 * limbalInner, uLens);
   color += vec3(0.022, 0.036, 0.048) * limbalBand * uLens;
   color *= mix(1.0, lidShade(vWorld), uLens);
-  gl_FragColor = finite(vec4(color, 1.0));
+  gl_FragColor = finite(vec4(color, irisAlpha));
 }
 `

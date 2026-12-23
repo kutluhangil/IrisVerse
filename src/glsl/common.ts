@@ -18,8 +18,8 @@ export const common = /* glsl */ `
 uniform float uTime, uLevel, uLoud, uBright, uSnap, uPunch, uFlow, uCharge;
 uniform vec3 uBands;
 uniform vec4 uWaves[WAVES]; // age, strength, kind, life
-uniform float uPupil, uLens, uCrystal, uDissolve, uTunnel, uCosmos;
-uniform vec3 uGoldLight;
+uniform float uPupil, uLens, uCrystal, uDissolve, uTunnel, uCosmos, uScrollSpeed, uEchoPulse, uCoreKind;
+uniform vec3 uGoldLight, uRealmTintA, uRealmTintB, uRealmTintC, uSkinTint, uLashTint, uScleraTint, uArmillaryTint;
 
 float sat(float v) { return clamp(v, 0.0, 1.0); }
 float hash11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
@@ -127,6 +127,31 @@ vec3 studio(vec3 d) {
   vec2 uv = vec2(atan(d.x, d.z) / TAU + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5);
   vec3 c = textureGrad(uEnv, uv, vec2(0.0006, 0.0), vec2(0.0, 0.0006)).rgb;
   return c * c * 7.0 + c * 0.35;
+}
+`
+
+/** Deep-space procedural cosmic IBL adapting dynamically to the active eye realm. */
+export const spaceEnv = /* glsl */ `
+vec3 spaceEnv(vec3 d) {
+  vec3 dir = normalize(d);
+  // Central core glare tinted by the active realm's primary radiance.
+  vec3 holeDir = normalize(vec3(0.06, 0.14, -0.98));
+  float hd = max(dot(dir, holeDir), 0.0);
+  vec3 coreGlare = uRealmTintA * pow(hd, 14.0) * 2.2
+                 + mix(uRealmTintA, uRealmTintB, 0.35) * pow(hd, 3.5) * 0.34;
+  // Tilted Milky Way dusty starlight band.
+  float galLat = abs(dir.y * 0.88 - dir.x * 0.38 + dir.z * 0.22);
+  float band = exp(-galLat * galLat * 14.0);
+  vec3 milky = mix(uRealmTintB * 0.24, uRealmTintA * 0.20, dir.x * 0.5 + 0.5) * band * 0.85;
+  // Subtle realm-tinted nebula lobes.
+  vec3 neb = uRealmTintB * pow(max(dot(dir, normalize(vec3(-0.75, 0.25, -0.45))), 0.0), 3.0) * 0.26
+           + uRealmTintA * pow(max(dot(dir, normalize(vec3(0.68, -0.30, 0.52))), 0.0), 3.0) * 0.22;
+  // Crisp pinpoint specular reflection stars.
+  vec3 cell = floor(dir * 64.0);
+  vec3 rnd = hash33(cell);
+  float star = step(0.968, rnd.x) * exp(-dot(fract(dir * 64.0) - 0.5, fract(dir * 64.0) - 0.5) * 34.0);
+  vec3 starCol = mix(mix(vec3(0.75, 0.90, 1.0), uRealmTintB, 0.35), mix(vec3(1.0, 0.88, 0.68), uRealmTintA, 0.35), rnd.z) * star * 3.8 * rnd.y;
+  return uRealmTintC * 0.09 + coreGlare + milky + neb + starCol;
 }
 `
 

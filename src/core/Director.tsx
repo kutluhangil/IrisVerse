@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Euler, MathUtils, Matrix4, Quaternion, Vector3, type PerspectiveCamera } from 'three'
+import { soundscape } from '../audio/synth.ts'
 import { frame, portrait } from './framing.ts'
 import { sampleJourney, stops, type Pose } from './journey.ts'
 import { Blinker, Gaze, maxPitch } from './life.ts'
@@ -8,7 +9,9 @@ import { Spring, lerp, smoothstep } from './math.ts'
 import { restPupil } from './reactor.ts'
 import { session } from './session.ts'
 import { get, set, type Chapter } from './store.ts'
+import { stepTour } from './tour.ts'
 import { publish, shared } from './uniforms.ts'
+import { commitEye } from '../fx/eyeLoader.ts'
 import { focusCamera } from '../universe/focus.ts'
 
 /** Written here once per frame, read by the eye. */
@@ -44,6 +47,7 @@ export function Director() {
       euler: new Euler(0, 0, 0, 'YXZ'),
       time: 0,
       station: 0,
+      lastProgress: 0,
     }),
     [],
   )
@@ -55,24 +59,47 @@ export function Director() {
     const { time } = life
     life.time += dt
 
-    // Sound. A live microphone wins over a finished demo phrase.
+    // Autopilot cinematic tour (if active).
+    stepTour(dt)
+
+    // Sound. A live microphone or playing music track wins over a finished demo phrase.
     if (demo.busy) reactor.feed(demo.step(dt))
     else {
       demo.step(dt)
-      if (session.micLive && session.hearing) reactor.feed(session.hearing)
+      if ((session.micLive || session.musicLive) && session.hearing) reactor.feed(session.hearing)
       else reactor.hush()
     }
     reactor.step(dt)
     publish(reactor, time)
 
-    // Scroll.
+    // Scroll & warp speed tracking.
     const warming = life.station < stations.length
     const p = warming ? stations[life.station++] : session.progress
     if (warming && life.station === stations.length) set({ ready: true })
+    const rawSpeed = warming ? 0 : Math.abs(p - life.lastProgress) / Math.max(dt, 0.004)
+    life.lastProgress = p
+    shared.uScrollSpeed.value += (Math.min(1.5, rawSpeed * 3.8) - shared.uScrollSpeed.value) * Math.min(1, dt * 8)
+
+    // Echo replay pulse & black-hole singularity return flash decay.
+    session.echoPulse = Math.max(0, session.echoPulse - dt * 0.52)
+    shared.uEchoPulse.value = session.echoPulse
+    shared.uSingularity.value = Math.max(0, shared.uSingularity.value - dt * 1.15)
+
     sampleJourney(p, pose)
     const chapter = chapterAt(p)
     if (!warming && get().chapter !== chapter) set({ chapter })
     const shot = frame(size.width / size.height, life.shot)
+
+    // Subtle cursor micro-gravitational lensing in open space.
+    pointer.speed = Math.max(0, pointer.speed - dt * 4.5)
+    shared.uLensPos.value.set(pointer.x * 0.5 + 0.5, pointer.y * 0.5 + 0.5)
+    const wantLens = !warming && pointer.inside && pose.cosmos > 0.65 && !get().planet
+      ? Math.min(1, pointer.speed * 0.9) * smoothstep(0.65, 0.95, pose.cosmos)
+      : 0
+    shared.uLensPull.value += (wantLens - shared.uLensPull.value) * Math.min(1, dt * 7)
+
+    // Update optional procedural spatial soundscape.
+    soundscape.update()
 
     // Pointer. In the portrait it is measured from the pupil on screen.
     const halfV = Math.tan(MathUtils.degToRad(shot.fov / 2)) * (portrait.z - 1.9)
@@ -98,6 +125,10 @@ export function Director() {
     const blink = blinker.step(dt, !warming && p < 0.2)
     const calm = pose.gaze
     shared.uBlink.value = blink * smoothstep(0, 0.4, calm)
+    // Swap to the queued eye seamlessly at peak eyelid closure (zero pop).
+    if (session.pendingEye && (shared.uBlink.value > 0.92 || p > 0.16)) {
+      commitEye(session.pendingEye)
+    }
     const gazeUp = -look.pitch / maxPitch
     shared.uLidUp.value = gazeUp * 0.028 + reactor.loud * 0.022 * calm
     shared.uLidLow.value = gazeUp * 0.018 - reactor.loud * 0.012 * calm

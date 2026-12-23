@@ -110,78 +110,160 @@ data_full = np.stack([gold, relief, stroma], axis=-1)
 data_1024 = np.asarray(Image.fromarray((np.clip(data_full, 0.0, 1.0) * 255.0).astype(np.uint8)).resize((1024, 1024), Image.LANCZOS), np.float32) / 255.0
 save("iris-data.webp", data_1024, 92)
 
-# ================================================================ 2. HUMAN SCLERA
+# ================================================================ 2. HUMAN SCLERA & DATA MAP
+# High-density UV mapping in surface.glsl.ts:
+#   uv = 0.5 + dir * phi / 2.05  =>  r_norm = hypot(dx, dy) = phi / 1.025
+#   Visible sclera spans phi = 0.50..0.95 rad  =>  r_norm = 0.49..0.93! (2.35x sharper pixels!)
+# Produces:
+#   - sclera.webp      (2048x2048 luminous ivory-white fibrous sclera + subtle pinguecula + corner blush + limbal bevel)
+#   - sclera-data.webp (2048x2048 R=razor-sharp superficial conjunctival capillaries, G=deep episcleral veins, B=collagen relief)
 S = 2048
 v, u = np.mgrid[0:S, 0:S].astype(np.float32)
 dx = (u + 0.5) / S * 2.0 - 1.0
 dy = 1.0 - (v + 0.5) / S * 2.0
-phi = np.hypot(dx, dy) * (math.pi / 2.0)
+r_norm = np.hypot(dx, dy)
+phi = r_norm * 1.025
 
 
-def smooth_noise2d(sig, seed):
-    n = nd.gaussian_filter(np.random.default_rng(seed).standard_normal((S // 4, S // 4)).astype(np.float32), sig)
+def smooth_noise2d(sig, seed, res=512):
+    n = nd.gaussian_filter(np.random.default_rng(seed).standard_normal((res, res)).astype(np.float32), sig)
     n = (n - n.min()) / max(n.max() - n.min(), 1e-5)
     return np.asarray(Image.fromarray(n).resize((S, S), Image.BICUBIC))
 
 
-tone = np.array([0.865, 0.840, 0.822], dtype=np.float32)
+# Clean luminous healthy pearl-ivory collagen base (crisp white contrast so fine ruby capillaries read authentically)
+tone = np.array([0.935, 0.925, 0.916], dtype=np.float32)
 base = np.ones((S, S, 3), dtype=np.float32) * tone
-mottle = smooth_noise2d(22, 10) * 0.070 + smooth_noise2d(5, 11) * 0.028
-base *= (0.950 + mottle)[..., None]
-# Warm vascular pink-rose undertone toward nasal/temporal corners
-corner_pink = smooth(0.68, 1.18, phi)[..., None]
-base = base * (1.0 - corner_pink * 0.26) + np.array([0.85, 0.52, 0.49], np.float32) * (corner_pink * 0.26)
-# Faint translucent cool grey-blue right next to the corneal limbus
-limbus_cool = (1.0 - smooth(0.50, 0.65, phi))[..., None]
-base = base * (1.0 - limbus_cool * 0.14) + np.array([0.68, 0.75, 0.81], np.float32) * (limbus_cool * 0.14)
+broad_mottle = smooth_noise2d(20, 10, 512)
+mid_mottle = smooth_noise2d(5.5, 11, 512)
+fine_weave = smooth_noise2d(1.4, 12, 1024)
+rad_fiber = smooth_noise2d(2.0, 14, 1024)
+collagen = broad_mottle * 0.40 + mid_mottle * 0.30 + fine_weave * 0.30
+base *= (0.950 + (collagen - 0.5) * 0.095)[..., None]
 
-rng = random.Random(19)
-deep_v = Image.new("L", (S * 2, S * 2))
-fine_v = Image.new("L", (S * 2, S * 2))
-dv, df = ImageDraw.Draw(deep_v), ImageDraw.Draw(fine_v)
+# Very subtle anatomical warm ivory pinguecula tint along the exposed horizontal meridian
+horiz_band = np.exp(-((dy / 0.28) ** 2)) * smooth(0.55, 0.72, r_norm) * (1.0 - smooth(0.84, 0.98, r_norm))
+ping_noise = smooth(0.38, 0.80, mid_mottle)
+base = base * (1.0 - (horiz_band * ping_noise * 0.08)[..., None]) + np.array([0.94, 0.88, 0.79], np.float32) * (horiz_band * ping_noise * 0.08)[..., None]
+
+# Moist coral-rose vascular blush concentrated specifically toward the inner nasal corner (dx < -0.62) & far temporal corner
+nasal_bias = smooth(-0.56, -0.94, dx) * np.exp(-((dy / 0.42) ** 2))
+temporal_bias = smooth(0.62, 0.96, dx) * np.exp(-((dy / 0.42) ** 2))
+corner_pink = np.clip(smooth(0.76, 0.98, r_norm) * 0.45 + nasal_bias * 0.58 + temporal_bias * 0.32, 0.0, 1.0)
+blush_col = np.array([0.88, 0.52, 0.50], np.float32)
+base = base * (1.0 - (corner_pink * 0.30)[..., None]) + blush_col * (corner_pink * 0.30)[..., None]
+
+# Translucent cool blue-slate perilimbal sclera thinning where cornea overlaps the globe (r_norm ~ 0.49..0.58)
+limbus_cool = (1.0 - smooth(0.495, 0.595, r_norm))[..., None]
+base = base * (1.0 - limbus_cool * 0.16) + np.array([0.70, 0.78, 0.85], np.float32) * (limbus_cool * 0.16)
+
+# 2x supersampled 4096x4096 vascular synthesis across the high-density visible sclera (r_norm = 0.51..0.96)
+rng = random.Random(31)
+OS = S * 2  # 4096
+CX_S = S    # 2048
+deep_img = Image.new("L", (OS, OS), 0)
+sup_img = Image.new("L", (OS, OS), 0)
+dv, sv = ImageDraw.Draw(deep_img), ImageDraw.Draw(sup_img)
 
 
-def grow_vessel(draw, x, y, angle, width, steps, pull):
-    for _ in range(steps):
-        angle += rng.gauss(0.0, 0.24)
-        inward = math.atan2(S - y, S - x)
-        angle += math.sin(inward - angle) * pull
-        step_len = rng.uniform(7.0, 15.0)
+def draw_tortuous_vessel(draw, x, y, angle, width, steps, inward_pull, stop_r, branch_prob, intensity, depth=0):
+    w = width
+    for s in range(steps):
+        # Organic sinusoidal tortuosity characteristic of real macro human conjunctival vessels
+        wiggle = math.sin(s * 0.38 + depth * 2.3 + x * 0.008) * 0.17
+        angle += rng.gauss(0.0, 0.21) + wiggle
+        inward = math.atan2(CX_S - y, CX_S - x)
+        angle += math.sin(inward - angle) * inward_pull
+        step_len = rng.uniform(11.0, 20.0)
         x2 = x + math.cos(angle) * step_len
         y2 = y + math.sin(angle) * step_len
-        dist_c = math.hypot(x2 - S, y2 - S)
-        if dist_c < S * 0.375:
+        dist_c = math.hypot(x2 - CX_S, y2 - CX_S)
+        r_here = dist_c / S
+        if r_here < stop_r:
+            # Fine terminal perilimbal capillary arcades curving along the corneal edge
+            if depth < 2 and rng.random() < 0.72:
+                tang = inward + rng.choice([-1, 1]) * (math.pi * 0.47)
+                draw_tortuous_vessel(draw, x, y, tang, max(1.0, w * 0.60), rng.randint(6, 13), -0.02, stop_r * 0.985, 0.0, intensity * 0.75, depth + 1)
             return
-        alpha = int(min(255, max(25, (62 + 30 * width) * min(1.0, (dist_c - S * 0.375) / (S * 0.18)))))
-        draw.line([(x, y), (x2, y2)], fill=alpha, width=max(1, round(width)))
+        limbal_taper = np.clip((r_here - stop_r) / 0.12, 0.0, 1.0)
+        alpha = int(min(255, max(22, intensity * (0.45 + 0.55 * limbal_taper) * (0.68 + 0.32 * (1.0 - s / max(steps, 1))))))
+        draw.line([(x, y), (x2, y2)], fill=alpha, width=max(1, round(w)))
         x, y = x2, y2
-        width = max(0.75, width * 0.975)
-        if rng.random() < 0.085 and steps > 8:
-            grow_vessel(df, x, y, angle + rng.choice([-1, 1]) * rng.uniform(0.35, 1.05), width * 0.65, int(steps * 0.55), pull * 0.5)
+        w = max(0.85, w * 0.980)
+        if depth < 3 and rng.random() < branch_prob and s > 3 and steps - s > 6:
+            fork = rng.choice([-1, 1]) * rng.uniform(0.32, 0.90)
+            draw_tortuous_vessel(
+                draw, x, y, angle + fork, max(0.9, w * rng.uniform(0.56, 0.76)),
+                int((steps - s) * rng.uniform(0.55, 0.88)), inward_pull * 0.65, stop_r,
+                branch_prob * 0.58, intensity * 0.88, depth + 1,
+            )
 
 
-for _ in range(44):
-    side_ang = rng.choice([0.0, math.pi]) + rng.gauss(0.0, 0.52)
-    rad_start = S * rng.uniform(0.68, 0.98)
-    grow_vessel(dv, S + math.cos(side_ang) * rad_start, S + math.sin(side_ang) * rad_start, side_ang + math.pi + rng.gauss(0.0, 0.45), rng.uniform(1.6, 3.0), 42, 0.06)
+# 1) Deep episcleral veins: broader, softer rose-mauve vessels emerging from corners (r_norm = 0.53..0.96)
+for i in range(42):
+    side = math.pi if i < 24 else 0.0
+    ang0 = side + rng.gauss(0.0, 0.40)
+    r0 = rng.uniform(0.76, 0.98) * S
+    x0, y0 = CX_S + math.cos(ang0) * r0, CX_S + math.sin(ang0) * r0
+    draw_tortuous_vessel(
+        dv, x0, y0, ang0 + math.pi + rng.gauss(0.0, 0.28),
+        width=rng.uniform(3.4, 6.2), steps=rng.randint(36, 58),
+        inward_pull=0.14, stop_r=0.535, branch_prob=0.08, intensity=215,
+    )
 
-for _ in range(380):
-    a = rng.uniform(0.0, 2.0 * math.pi)
-    q = S * rng.uniform(0.46, 0.92)
-    grow_vessel(df, S + math.cos(a) * q, S + math.sin(a) * q, rng.uniform(0.0, 6.28), rng.uniform(0.7, 1.3), 14, 0.02)
+# Superior & inferior deep episcleral trunks
+for _ in range(14):
+    side = rng.choice([math.pi * 0.5, -math.pi * 0.5])
+    ang0 = side + rng.gauss(0.0, 0.42)
+    r0 = rng.uniform(0.74, 0.96) * S
+    draw_tortuous_vessel(
+        dv, CX_S + math.cos(ang0) * r0, CX_S + math.sin(ang0) * r0,
+        ang0 + math.pi + rng.gauss(0.0, 0.32),
+        width=rng.uniform(2.8, 4.8), steps=rng.randint(28, 44),
+        inward_pull=0.12, stop_r=0.54, branch_prob=0.06, intensity=175,
+    )
+
+# 2) Superficial conjunctival arterioles & fine tortuous capillaries across visible sclera (r_norm = 0.515..0.94)
+for i in range(54):
+    side = math.pi if i < 31 else 0.0
+    ang0 = side + rng.gauss(0.0, 0.44)
+    r0 = rng.uniform(0.74, 0.96) * S
+    x0, y0 = CX_S + math.cos(ang0) * r0, CX_S + math.sin(ang0) * r0
+    draw_tortuous_vessel(
+        sv, x0, y0, ang0 + math.pi + rng.gauss(0.0, 0.34),
+        width=rng.uniform(1.8, 3.6), steps=rng.randint(42, 68),
+        inward_pull=0.16, stop_r=0.515, branch_prob=0.11, intensity=238,
+    )
+
+# Fine capillary web in mid-sclera for crisp macro detail without looking bloodshot
+for i in range(110):
+    side = math.pi if i < 64 else 0.0
+    ang0 = side + rng.gauss(0.0, 0.55)
+    r0 = rng.uniform(0.58, 0.86) * S
+    draw_tortuous_vessel(
+        sv, CX_S + math.cos(ang0) * r0, CX_S + math.sin(ang0) * r0,
+        ang0 + math.pi + rng.gauss(0.0, 0.92),
+        width=rng.uniform(1.0, 1.9), steps=rng.randint(15, 30),
+        inward_pull=0.06, stop_r=0.512, branch_prob=0.065, intensity=175, depth=1,
+    )
 
 
-def layer_mask(img, blur):
-    return np.asarray(img.filter(ImageFilter.GaussianBlur(blur)).resize((S, S), Image.LANCZOS), np.float32)[..., None] / 255.0
+def down_mask(img, blur_px):
+    return np.asarray(img.filter(ImageFilter.GaussianBlur(blur_px)).resize((S, S), Image.LANCZOS), np.float32) / 255.0
 
 
-m_deep = layer_mask(deep_v, 6.5) * smooth(0.55, 0.80, phi)[..., None]
-m_fine = layer_mask(fine_v, 0.9) * smooth(0.54, 0.76, phi)[..., None]
-m_core = layer_mask(deep_v, 1.2) * smooth(0.58, 0.85, phi)[..., None]
-base = base * (1.0 - m_deep * 0.26) + np.array([0.82, 0.42, 0.40], np.float32) * (m_deep * 0.26)
-base = base * (1.0 - m_fine * 0.34) + np.array([0.74, 0.24, 0.25], np.float32) * (m_fine * 0.34)
-base = base * (1.0 - m_core * 0.40) + np.array([0.66, 0.16, 0.17], np.float32) * (m_core * 0.40)
-save("sclera.webp", base, 92)
+limbus_keep = smooth(0.505, 0.555, r_norm)
+m_deep = np.clip(down_mask(deep_img, 6.5) * 1.18, 0.0, 1.0) * limbus_keep
+m_sup = np.clip(down_mask(sup_img, 0.9) * 1.25, 0.0, 1.0) * limbus_keep
+m_sup_halo = np.clip(down_mask(sup_img, 3.8) * 0.58, 0.0, 1.0) * limbus_keep
+
+base = base * (1.0 - (m_deep * 0.18)[..., None]) + np.array([0.80, 0.46, 0.49], np.float32) * (m_deep * 0.18)[..., None]
+base = base * (1.0 - (m_sup_halo * 0.12)[..., None]) + np.array([0.86, 0.50, 0.50], np.float32) * (m_sup_halo * 0.12)[..., None]
+save("sclera.webp", base, 93)
+
+micro_relief = np.clip(fine_weave * 0.55 + rad_fiber * 0.25 + mid_mottle * 0.20, 0.0, 1.0)
+sclera_data = np.stack([m_sup, m_deep, micro_relief], axis=-1)
+save("sclera-data.webp", sclera_data, 93)
 
 # ================================================================ 3. CLEAN NATURAL EYELID SKIN + CARUNCLE
 skin_src_img = Image.open(root / "reference/eye-skin.jpg").convert("RGB").resize((W, H), Image.LANCZOS)
